@@ -11,7 +11,7 @@ from sqlalchemy.orm import selectinload
 
 from ..errors import ApiError, not_found, ok
 from ..extensions import db, limiter
-from ..models import CONTENT_TYPES, Comment, ContentItem, EventDetails, Like, SitePage, Subscriber, utcnow
+from ..models import CONTENT_TYPES, Comment, ContentItem, ContentMedia, EventDetails, Like, SitePage, Subscriber, utcnow
 from ..security import visitor_hash
 from ..services.content import interaction_counts, iso, liked_set, serialize_detail, serialize_summary
 from ..services.email import read_unsubscribe_token, read_verify_token, subscriptions_available
@@ -97,7 +97,8 @@ def list_content():
     total = db.session.scalar(select(func.count()).select_from(stmt.subquery()))
     items = db.session.scalars(
         stmt.options(
-            selectinload(ContentItem.cover), selectinload(ContentItem.author), selectinload(ContentItem.event)
+            selectinload(ContentItem.cover), selectinload(ContentItem.author), selectinload(ContentItem.event),
+            selectinload(ContentItem.media_links).selectinload(ContentMedia.media),
         )
         .order_by(*order)
         .offset((page - 1) * per_page)

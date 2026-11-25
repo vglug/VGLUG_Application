@@ -58,7 +58,7 @@ export default function ContentList() {
             <button className="btn btn-icon" aria-label="Search"><Icon name="search" /></button>
           </form>
           <div className="tabs" role="tablist" aria-label="Filter by status">
-            {[['', 'All'], ['draft', 'Drafts'], ['published', 'Published'], ['archived', 'Archived']].map(([k, l]) => (
+            {[['', 'All'], ['draft', 'Drafts'], ['published', 'Published'], ['archived', 'Archived'], ['needs_review', 'Needs review']].map(([k, l]) => (
               <button key={k} role="tab" aria-selected={status === k} onClick={() => set({ status: k })}>{l}</button>
             ))}
           </div>
@@ -87,6 +87,7 @@ export default function ContentList() {
                     <tr key={item.id}>
                       <td className="title-cell">
                         <Link to={`/admin/content/${type}/${item.id}`}>{item.title}</Link>
+                        {item.import_status === 'needs_review' && <> <span className="badge badge-draft">Needs review</span></>}
                         <div className="sub">/{meta.path}/{item.id}-{item.slug}</div>
                       </td>
                       <td><StatusBadge status={item.status} /></td>

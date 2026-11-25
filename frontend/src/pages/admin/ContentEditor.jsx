@@ -35,8 +35,14 @@ const EMPTY_EVENT = {
   online_url: '', registration_url: '', registration_info: '', event_status: 'scheduled',
 }
 
+const splitTerms = (text) => text.split(',').map((t) => t.trim()).filter(Boolean)
+
 function fromServer(item, type) {
   return {
+    author_name: item?.author_name || '',
+    categories: (item?.categories || []).join(', '),
+    tags: (item?.tags || []).join(', '),
+    mark_reviewed: false,
     title: item?.title || '',
     slug: item?.slug || '',
     slugTouched: Boolean(item),
@@ -156,6 +162,10 @@ export default function ContentEditor() {
       status: nextStatus,
       cover_media_id: form.cover?.id ?? null,
       gallery_ids: form.gallery.map((m) => m.id),
+      author_name: form.author_name,
+      categories: splitTerms(form.categories),
+      tags: splitTerms(form.tags),
+      mark_reviewed: form.mark_reviewed,
       event: type === 'blog' ? null : { ...form.event, ends_local: form.event.ends_local || null },
     }
     try {
@@ -248,6 +258,38 @@ export default function ContentEditor() {
                 {form.status !== 'published' && !server?.announced_at && (
                   <p className="muted" style={{ fontSize: '0.88rem' }}>Publishing notifies email subscribers once.</p>
                 )}
+              </div>
+            </div>
+            {server?.source_url && (
+              <div className="panel">
+                <div className="panel-head">
+                  <h2>Imported post</h2>
+                  {server.import_status === 'needs_review' && <span className="badge badge-draft">Needs review</span>}
+                </div>
+                <div className="panel-body">
+                  <p className="muted" style={{ fontSize: '0.88rem' }}>
+                    Imported from the old website.{' '}
+                    <a href={server.source_url} target="_blank" rel="noopener noreferrer">Open the original post <Icon name="external" /></a>
+                  </p>
+                  {server.import_notes && (
+                    <ul className="muted" style={{ fontSize: '0.88rem', paddingLeft: '1.1rem', overflowWrap: 'anywhere' }}>
+                      {server.import_notes.split('\n').map((note) => <li key={note}>{note}</li>)}
+                    </ul>
+                  )}
+                  {server.import_status === 'needs_review' && (
+                    <Checkbox label="Mark as reviewed when saving" checked={form.mark_reviewed} onChange={(v) => set({ mark_reviewed: v })} />
+                  )}
+                </div>
+              </div>
+            )}
+            <div className="panel">
+              <div className="panel-head"><h2>Author and topics</h2></div>
+              <div className="panel-body">
+                <TextField label="Author" value={form.author_name} onChange={(v) => set({ author_name: v })} error={errors.author_name} maxLength={120}
+                  hint="Name shown on the page. Leave empty to show the name of the admin who created it." />
+                <TextField label="Categories" value={form.categories} onChange={(v) => set({ categories: v })} error={errors.categories}
+                  hint="Separate with commas." />
+                <TextField label="Tags" value={form.tags} onChange={(v) => set({ tags: v })} error={errors.tags} hint="Separate with commas." />
               </div>
             </div>
             <div className="panel">

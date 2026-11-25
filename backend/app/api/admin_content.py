@@ -42,6 +42,22 @@ class ContentIn(BaseModel):
     cover_media_id: int | None = None
     gallery_ids: list[int] = Field(default_factory=list, max_length=50)
     event: EventIn | None = None
+    author_name: str = Field(default="", max_length=120)
+    categories: list[str] = Field(default_factory=list, max_length=30)
+    tags: list[str] = Field(default_factory=list, max_length=60)
+    # Clears the "needs review" flag on an imported post.
+    mark_reviewed: bool = False
+
+
+def _clean_terms(values: list[str]) -> list[str]:
+    """Trim, drop blanks and case-insensitive duplicates, keep the given order."""
+    seen, out = set(), []
+    for value in values:
+        term = " ".join(value.split())[:80]
+        if term and term.casefold() not in seen:
+            seen.add(term.casefold())
+            out.append(term)
+    return out
 
 
 def _check_type(ctype: str):
@@ -153,6 +169,11 @@ def _apply(item: ContentItem, data: ContentIn):
     item.body_md = data.body_md
     item.cover_media_id = data.cover_media_id
     item.updated_by_id = admin.id
+    item.author_name = " ".join(data.author_name.split())
+    item.categories = _clean_terms(data.categories)
+    item.tags = _clean_terms(data.tags)
+    if data.mark_reviewed and item.import_status == "needs_review":
+        item.import_status = "imported"
     if event_values:
         if item.event is None:
             item.event = EventDetails(**event_values)
@@ -180,6 +201,8 @@ def list_items(ctype: str):
     status = request.args.get("status")
     if status in ("draft", "published", "archived"):
         stmt = stmt.where(ContentItem.status == status)
+    elif status == "needs_review":
+        stmt = stmt.where(ContentItem.import_status == "needs_review")
     q = (request.args.get("q") or "").strip()[:100]
     if q:
         like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"

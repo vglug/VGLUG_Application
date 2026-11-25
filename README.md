@@ -66,6 +66,27 @@ Seeding never overwrites rows that already exist, so administrator edits are pre
 
 The seed content also uses facts published on [vglug.org](https://vglug.org/): VGLUG's FOSS contributions, the campus GLUGs, the Telegram group and mailing list (the Join Us button), the coordinator phone number and the official social media links. The email address, postal address, registration ID and donation QR code are not published there and are intentionally left empty. Fill them in with the organisation's real values under **Admin → Footer**.
 
+## Importing the old WordPress site
+
+`flask import-wordpress` copies every post from the old WordPress.com site (vglug.org) into this site: posts in the **Event** category become Events, posts in the **Meetup** category (and its sub-categories) become Meetups, and everything else becomes a Blog. A post in both Event and Meetup is imported once, as an Event.
+
+```bash
+cd backend
+uv run flask --app wsgi db upgrade
+uv run flask --app wsgi import-wordpress --dry-run      # read and convert everything, store nothing
+uv run flask --app wsgi import-wordpress                # import; writes a report to import_reports/
+```
+
+- **Repeatable.** Each item remembers the address of the post it came from, so a second run skips what is already imported. Nothing existing is deleted or overwritten, and a post that was already re-created by hand (same title) is skipped. `--update-existing` re-converts imported posts that no admin has edited since.
+- **Content.** The post HTML is converted to Markdown as written (Tamil and English), with headings, lists, tables, quotes, code and links kept. The original author name, publication date, last-modified date, categories, tags and old URL are stored. Links between old posts are re-pointed to the new pages.
+- **Images** are downloaded at full size into local media storage (`/media/blogs|events|meetups/…`) and each file is downloaded once even when several posts use it. An image that opens a post becomes its cover.
+- **Videos.** Embedded players (YouTube and others) become a link to the video, because the Markdown renderer does not allow embedded frames.
+- **Events and meetups** need a date; the old posts have none, so the publication date is used and the status is set to *Completed*. Correct it in the editor where it matters.
+- **Emails.** Imported posts are never announced to subscribers.
+- **Review.** Posts with something an editor should check (an image that could not be copied, a file still hosted on the old site, …) are flagged; find them under the **Needs review** tab of each content list. The report lists them with the reason.
+
+The same command must be run once on every environment that has its own database and uploads folder (for example production); it does not transfer anything between environments.
+
 ## Migrations
 
 ```bash

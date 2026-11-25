@@ -28,12 +28,20 @@ export default function ListingPage({ type }) {
   const [params, setParams] = useSearchParams()
   const page = Math.max(1, Number(params.get('page')) || 1)
   const q = params.get('q') || ''
-  const when = isEvent ? params.get('when') || 'upcoming' : ''
+  // The "Upcoming" tab only exists while something upcoming is published; otherwise the
+  // page opens on "All". This small request just counts the upcoming items.
+  const probe = useApi(isEvent ? `/api/content${qs({ type, per_page: 1, when: 'upcoming' })}` : null)
+  const probing = isEvent && probe.loading
+  const hasUpcoming = isEvent && (probe.meta?.total || 0) > 0
+  const when = !isEvent ? '' : hasUpcoming && params.get('when') !== 'all' ? 'upcoming' : 'all'
   const [search, setSearch] = useState(q)
   useEffect(() => setSearch(q), [q])
   useDocumentTitle(meta.plural)
 
-  const res = useApi(`/api/content${qs({ type, page, per_page: 12, q, when: when === 'all' ? '' : when })}`)
+  const list = useApi(probing ? null : `/api/content${qs({ type, page, per_page: 12, q, when: when === 'all' ? '' : when })}`)
+  // Until the list request has an answer (including the render where it has only just been
+  // started), show the loading state.
+  const res = probing || (!list.error && list.data === null) ? { ...list, loading: true } : list
 
   const update = (changes) => {
     const next = new URLSearchParams(params)
@@ -42,11 +50,7 @@ export default function ListingPage({ type }) {
     setParams(next)
   }
 
-  const tabs = [
-    { key: 'upcoming', label: 'Upcoming' },
-    { key: 'past', label: 'Past' },
-    { key: 'all', label: 'All' },
-  ]
+  const tabs = [...(hasUpcoming ? [{ key: 'upcoming', label: 'Upcoming' }] : []), { key: 'all', label: 'All' }]
 
   return (
     <>
@@ -66,7 +70,7 @@ export default function ListingPage({ type }) {
                 value={search} onChange={(e) => setSearch(e.target.value)} />
               <button className="btn btn-icon" type="submit" aria-label="Search"><Icon name="search" /></button>
             </form>
-            {isEvent && (
+            {isEvent && !probing && (
               <div className="tabs" role="tablist" aria-label="Filter by date">
                 {tabs.map((t) => (
                   <button key={t.key} type="button" role="tab" aria-selected={when === t.key} onClick={() => update({ when: t.key === 'upcoming' ? '' : t.key })}>
@@ -86,7 +90,7 @@ export default function ListingPage({ type }) {
               <EmptyState title={q ? `No ${meta.plural.toLowerCase()} match “${q}”` : `No ${when === 'upcoming' ? 'upcoming ' : ''}${meta.plural.toLowerCase()} yet`}>
                 <p>
                   {q ? 'Try a different search term.' : when === 'upcoming'
-                    ? `New ${meta.plural.toLowerCase()} will be announced here. Check past ${meta.plural.toLowerCase()} or subscribe to email updates below.`
+                    ? `New ${meta.plural.toLowerCase()} will be announced here.`
                     : 'Published items will appear here.'}
                 </p>
                 {q && <button className="btn btn-outline" onClick={() => update({ q: '' })}>Clear search</button>}

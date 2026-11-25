@@ -2487,6 +2487,27 @@ body.nav-locked {
   color: var(--text-muted);
 }
 
+.post-topics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: var(--space-6) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.post-topics li {
+  padding: 0.2rem 0.7rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  border: var(--rule) solid var(--border);
+}
+
+.post-topics .tag {
+  font-weight: 400;
+}
+
 .post-gallery {
   margin-top: var(--space-7);
 }

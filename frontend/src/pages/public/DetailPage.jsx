@@ -175,6 +175,12 @@ export default function DetailPage({ type }) {
               </div>
             </section>
           )}
+          {(item.categories?.length > 0 || item.tags?.length > 0) && (
+            <ul className="post-topics" aria-label="Categories and tags">
+              {(item.categories || []).map((c) => <li key={`c-${c}`}>{c}</li>)}
+              {(item.tags || []).map((t) => <li key={`t-${t}`} className="tag">#{t}</li>)}
+            </ul>
+          )}
           <div className="engage-bar">
             <LikeButton contentId={item.id} initialCount={item.like_count} initialLiked={item.liked} />
             <a href="#comments-title" className="action-btn">
