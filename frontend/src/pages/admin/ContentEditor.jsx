@@ -5,6 +5,7 @@ import Html from '../../components/Html'
 import Icon from '../../components/Icon'
 import { showToast } from '../../components/Interactions'
 import { ErrorState, Loading } from '../../components/States'
+import DropZone from '../../components/admin/DropZone'
 import MarkdownEditor from '../../components/admin/MarkdownEditor'
 import MediaPicker, { MediaField, MediaThumb } from '../../components/admin/MediaPicker'
 import {
@@ -120,6 +121,8 @@ export default function ContentEditor() {
   const [notice, setNotice] = useState({ error: null, success: null })
   const [busy, setBusy] = useState(false)
   const [galleryPicker, setGalleryPicker] = useState(false)
+  const [uploads, setUploads] = useState(0)
+  const [dragging, setDragging] = useState(null) // { from: 'cover' | 'gallery', media }
   const [preview, setPreview] = useState(false)
   const tzs = useMemo(timezones, [])
 
@@ -139,10 +142,12 @@ export default function ContentEditor() {
   }, [type, id, isNew])
 
   const dirty = JSON.stringify(form) !== saved
-  useUnsavedChanges(dirty && !busy)
+  const uploading = uploads > 0
+  useUnsavedChanges((dirty || uploading) && !busy)
 
   const set = (patch) => setForm((f) => ({ ...f, ...patch }))
   const setEvent = (patch) => setForm((f) => ({ ...f, event: { ...f.event, ...patch } }))
+  const onUploadBusy = (on) => setUploads((n) => n + (on ? 1 : -1))
   const onTitle = (title) => set({ title, ...(form.slugTouched ? {} : { slug: slugify(title) }) })
 
   const save = async (nextStatus = form.status) => {
@@ -211,6 +216,42 @@ export default function ContentEditor() {
     if (j < 0 || j >= g.length) return
     ;[g[i], g[j]] = [g[j], g[i]]
     set({ gallery: g })
+  }
+
+  // Dragging between cover and gallery copies: the source keeps its image, and both refer to the same stored file.
+  const locked = busy || uploading
+  const inGallery = (media) => form.gallery.some((m) => m.id === media?.id)
+  const copyToCover = (media) => {
+    setDragging(null)
+    if (locked) return
+    set({ cover: media })
+    showToast('Copied to the cover.')
+  }
+  const copyCoverToGallery = () => {
+    setDragging(null)
+    if (locked || !form.cover || inGallery(form.cover)) return
+    setForm((f) => ({ ...f, gallery: [...f.gallery, f.cover] }))
+    showToast('Cover copied to the gallery.')
+  }
+  const dragProps = (from, media) => ({
+    draggable: !locked,
+    onDragStart: (e) => {
+      e.dataTransfer.setData('application/x-vglug-media', String(media.id)) // Firefox needs data to start a drag.
+      e.dataTransfer.effectAllowed = 'copy'
+      setDragging({ from, media })
+    },
+    onDragEnd: () => setDragging(null),
+  })
+  let toCover = null
+  let toGallery = null
+  if (dragging?.from === 'gallery') {
+    if (dragging.media.kind !== 'image') toCover = { prompt: 'A video cannot be the cover' }
+    else if (dragging.media.id === form.cover?.id) toCover = { prompt: 'This image is already the cover' }
+    else toCover = { prompt: form.cover ? 'Drop here to replace the cover' : 'Drop here to copy to the cover', onDrop: () => copyToCover(dragging.media) }
+  } else if (dragging?.from === 'cover') {
+    toGallery = inGallery(dragging.media)
+      ? { prompt: 'This image is already in the gallery' }
+      : { prompt: 'Drop here to copy to the gallery', onDrop: copyCoverToGallery }
   }
 
   if (!meta) return <div className="admin-body"><ErrorState error={{ message: 'Unknown content type.' }} /></div>
@@ -296,6 +337,8 @@ export default function ContentEditor() {
               <div className="panel-head"><h2>Cover image</h2></div>
               <div className="panel-body">
                 <MediaField label="Cover" media={form.cover} onChange={(m) => set({ cover: m })} category={CATEGORY[type]} error={errors.cover_media_id}
+                  droppable disabled={busy} onBusyChange={onUploadBusy} incoming={toCover} dragProps={form.cover && dragProps('cover', form.cover)}
+                  actions={<button type="button" className="btn btn-outline btn-sm" disabled={locked || inGallery(form.cover)} onClick={copyCoverToGallery}><Icon name="plus" /> Copy to gallery</button>}
                   hint={form.cover && !form.cover.alt_text ? 'This image has no alt text. Add it in the media library.' : undefined} />
               </div>
             </div>
@@ -305,20 +348,26 @@ export default function ContentEditor() {
                 <button type="button" className="btn btn-sm btn-outline" onClick={() => setGalleryPicker(true)}><Icon name="plus" /> Add</button>
               </div>
               <div className="panel-body">
-                {form.gallery.length === 0 ? <p className="muted" style={{ fontSize: '0.9rem' }}>Optional images and videos shown below the article.</p> : (
-                  <div className="gallery-list">
-                    {form.gallery.map((m, i) => (
-                      <div className="g" key={m.id}>
-                        <MediaThumb media={m} />
-                        <div className="ctrls">
-                          <button type="button" aria-label="Move earlier" onClick={() => moveGallery(i, -1)}><Icon name="arrowLeft" /></button>
-                          <button type="button" aria-label="Move later" onClick={() => moveGallery(i, 1)}><Icon name="arrow" /></button>
-                          <button type="button" aria-label="Remove from gallery" onClick={() => set({ gallery: form.gallery.filter((x) => x.id !== m.id) })}><Icon name="close" /></button>
+                <DropZone category={CATEGORY[type]} multiple disabled={busy} prompt="Drag and drop images or videos here" browseLabel="Upload gallery files from your computer"
+                  onBusyChange={onUploadBusy} incoming={toGallery} onUploaded={(m) => setForm((f) => ({ ...f, gallery: [...f.gallery, m] }))}>
+                  {form.gallery.length === 0 ? <p className="muted" style={{ fontSize: '0.9rem' }}>Optional images and videos shown below the article.</p> : (
+                    <div className="gallery-list">
+                      {form.gallery.map((m, i) => (
+                        <div className="g" key={m.id} {...dragProps('gallery', m)}>
+                          <MediaThumb media={m} />
+                          <div className="ctrls">
+                            {m.kind === 'image' && (
+                              <button type="button" aria-label="Use as cover" title="Use as cover" disabled={locked || m.id === form.cover?.id} onClick={() => copyToCover(m)}><Icon name="image" /></button>
+                            )}
+                            <button type="button" aria-label="Move earlier" onClick={() => moveGallery(i, -1)}><Icon name="arrowLeft" /></button>
+                            <button type="button" aria-label="Move later" onClick={() => moveGallery(i, 1)}><Icon name="arrow" /></button>
+                            <button type="button" aria-label="Remove from gallery" onClick={() => set({ gallery: form.gallery.filter((x) => x.id !== m.id) })}><Icon name="close" /></button>
+                          </div>
                         </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                      ))}
+                    </div>
+                  )}
+                </DropZone>
               </div>
             </div>
           </div>
@@ -349,23 +398,23 @@ export default function ContentEditor() {
 
         <div className="save-bar">
           <span className={`status${dirty ? ' dirty' : ''}`}>
-            {busy ? <><span className="spinner" aria-hidden="true" /> Saving…</> : dirty ? '● Unsaved changes' : 'All changes saved'}
+            {busy ? <><span className="spinner" aria-hidden="true" /> Saving…</> : uploading ? <><span className="spinner" aria-hidden="true" /> Uploading…</> : dirty ? '● Unsaved changes' : 'All changes saved'}
           </span>
           <div className="buttons">
             {!isNew && <button type="button" className="btn btn-ghost" onClick={remove} disabled={busy}><Icon name="trash" /> Delete</button>}
             {form.status === 'published' ? (
               <>
-                <button type="button" className="btn btn-outline" disabled={busy} onClick={() => save('draft')}>Unpublish</button>
-                <button type="button" className="btn btn-outline" disabled={busy} onClick={() => save('archived')}>Archive</button>
-                <button type="submit" className="btn" disabled={busy || !dirty}>Save changes</button>
+                <button type="button" className="btn btn-outline" disabled={busy || uploading} onClick={() => save('draft')}>Unpublish</button>
+                <button type="button" className="btn btn-outline" disabled={busy || uploading} onClick={() => save('archived')}>Archive</button>
+                <button type="submit" className="btn" disabled={busy || uploading || !dirty}>Save changes</button>
               </>
             ) : (
               <>
-                {form.status === 'archived' && <button type="button" className="btn btn-outline" disabled={busy} onClick={() => save('draft')}>Move to drafts</button>}
-                <button type="button" className="btn btn-outline" disabled={busy} onClick={() => save(form.status === 'archived' ? 'archived' : 'draft')}>
+                {form.status === 'archived' && <button type="button" className="btn btn-outline" disabled={busy || uploading} onClick={() => save('draft')}>Move to drafts</button>}
+                <button type="button" className="btn btn-outline" disabled={busy || uploading} onClick={() => save(form.status === 'archived' ? 'archived' : 'draft')}>
                   Save {form.status === 'archived' ? '' : 'draft'}
                 </button>
-                <button type="button" className="btn" disabled={busy} onClick={() => save('published')}>Publish</button>
+                <button type="button" className="btn" disabled={busy || uploading} onClick={() => save('published')}>Publish</button>
               </>
             )}
           </div>
