@@ -75,7 +75,9 @@ a.stat-tile:hover { transform: translate(-2px, -2px); box-shadow: 4px 4px 0 var(
 .table .title-cell a { font-weight: 700; color: var(--text-strong); text-decoration: none; }
 .table .title-cell a:hover { color: var(--accent-text); text-decoration: underline; }
 .table .sub { font-size: 0.82rem; color: var(--text-muted); font-family: var(--font-mono); }
-.row-actions { display: flex; gap: var(--space-1); flex-wrap: wrap; justify-content: flex-end; }
+.row-actions { display: flex; gap: var(--space-1); flex-wrap: nowrap; justify-content: flex-end; align-items: center; white-space: nowrap; }
+.table th.actions-col { text-align: center; }
+.row-actions .select-sm { width: auto; min-height: 0; padding-block: 0.3rem; padding-inline: 0.6rem 2rem; font-size: 0.85rem; }
 
 .filters { display: flex; flex-wrap: wrap; gap: var(--space-3); align-items: end; margin-bottom: var(--space-4); }
 .filters .field { margin: 0; min-width: 160px; }

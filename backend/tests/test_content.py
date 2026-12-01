@@ -82,3 +82,35 @@ def test_delete_content(client, admin):
     item = make_content(admin)
     assert admin.delete(f"/api/admin/content/blog/{item['id']}").status_code == 200
     assert client.get(f"/api/content/blog/{item['id']}").status_code == 404
+
+
+def test_move_between_sections(client, admin):
+    ev = make_content(admin, ctype="event", title="Install fest", event={"starts_local": "2030-05-01T18:00"})
+    # event -> meetup keeps the date
+    r = admin.post(f"/api/admin/content/event/{ev['id']}/move", json={"type": "meetup"})
+    assert r.status_code == 200
+    data = r.get_json()["data"]
+    assert data["type"] == "meetup" and data["event_form"]["starts_local"] == "2030-05-01T18:00"
+    assert client.get(f"/api/content/meetup/{ev['id']}").status_code == 200
+    assert client.get(f"/api/content/event/{ev['id']}").status_code == 404
+
+    # meetup -> blog drops the date; slug clashes get a suffix
+    make_content(admin, title="Install fest")
+    data = admin.post(f"/api/admin/content/meetup/{ev['id']}/move", json={"type": "blog"}).get_json()["data"]
+    assert data["type"] == "blog" and data["event_form"] is None and data["slug"] == "install-fest-2"
+
+    # blog -> event needs a date, so the quick move refuses…
+    r = admin.post(f"/api/admin/content/blog/{ev['id']}/move", json={"type": "event"})
+    assert r.status_code == 422
+    # …but saving from the editor with a new type and a date moves it.
+    payload = {"title": "Install fest", "slug": "install-fest", "body_md": "Body text long enough to publish.",
+               "status": "published", "type": "event", "event": {"starts_local": "2030-06-01T10:00"}}
+    r = admin.put(f"/api/admin/content/blog/{ev['id']}", json=payload)
+    assert r.status_code == 200 and r.get_json()["data"]["type"] == "event"
+    assert client.get(f"/api/content/event/{ev['id']}").status_code == 200
+    # Without a date the editor save is rejected, and nothing moves.
+    payload["type"] = "meetup"
+    payload.pop("event")
+    r = admin.put(f"/api/admin/content/event/{ev['id']}", json=payload)
+    assert r.status_code == 422 and "event.starts_local" in r.get_json()["error"]["fields"]
+    assert client.get(f"/api/content/event/{ev['id']}").status_code == 200

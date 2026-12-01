@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '../../api/client'
 import Html from '../../components/Html'
 import Icon from '../../components/Icon'
@@ -40,6 +40,7 @@ const splitTerms = (text) => text.split(',').map((t) => t.trim()).filter(Boolean
 
 function fromServer(item, type) {
   return {
+    type,
     author_name: item?.author_name || '',
     categories: (item?.categories || []).join(', '),
     tags: (item?.tags || []).join(', '),
@@ -52,7 +53,8 @@ function fromServer(item, type) {
     status: item?.status || 'draft',
     cover: item?.cover || null,
     gallery: item?.gallery || [],
-    event: type === 'blog' ? null : { ...EMPTY_EVENT, ...(item?.event_form || {}), ends_local: item?.event_form?.ends_local || '' },
+    // Kept for blogs too, so switching the section to event/meetup shows an empty date form.
+    event: { ...EMPTY_EVENT, ...(item?.event_form || {}), ends_local: item?.event_form?.ends_local || '' },
   }
 }
 
@@ -111,6 +113,8 @@ export default function ContentEditor() {
   const isNew = id === 'new'
   const meta = TYPE_META[type]
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const moveTo = TYPE_META[searchParams.get('moveTo')] ? searchParams.get('moveTo') : null
   const confirm = useConfirm()
   const { handleAuthError } = useAuth()
   const [load, setLoad] = useState({ loading: !isNew, error: null })
@@ -133,13 +137,14 @@ export default function ContentEditor() {
       .get(`/api/admin/content/${type}/${id}`)
       .then((res) => {
         const f = fromServer(res.data, type)
-        setForm(f)
         setSaved(JSON.stringify(f))
+        // Opened from "Move to…" in the list: preselect the new section so the date can be filled in.
+        setForm(moveTo && moveTo !== type ? { ...f, type: moveTo } : f)
         setServer(res.data)
         setLoad({ loading: false, error: null })
       })
       .catch((err) => setLoad({ loading: false, error: err }))
-  }, [type, id, isNew])
+  }, [type, id, isNew, moveTo])
 
   const dirty = JSON.stringify(form) !== saved
   const uploading = uploads > 0
@@ -151,7 +156,19 @@ export default function ContentEditor() {
   const onTitle = (title) => set({ title, ...(form.slugTouched ? {} : { slug: slugify(title) }) })
 
   const save = async (nextStatus = form.status) => {
-    const clientErrors = validate(form, type, nextStatus)
+    const target = form.type
+    const moving = !isNew && target !== type
+    if (moving) {
+      const ok = await confirm({
+        title: `Move to ${TYPE_META[target].plural}?`,
+        message: target === 'blog'
+          ? 'It will be listed under Blogs. Its date, venue and registration details are removed. Likes, comments and media are kept. The public link changes.'
+          : `It will be listed under ${TYPE_META[target].plural}. Likes, comments and media are kept. The public link changes.`,
+        confirmLabel: `Save and move`,
+      })
+      if (!ok) return
+    }
+    const clientErrors = validate(form, target, nextStatus)
     setErrors(clientErrors)
     if (Object.keys(clientErrors).length) {
       setNotice({ error: { message: 'Please correct the highlighted fields.' }, success: null })
@@ -171,18 +188,20 @@ export default function ContentEditor() {
       categories: splitTerms(form.categories),
       tags: splitTerms(form.tags),
       mark_reviewed: form.mark_reviewed,
-      event: type === 'blog' ? null : { ...form.event, ends_local: form.event.ends_local || null },
+      event: target === 'blog' ? null : { ...form.event, ends_local: form.event.ends_local || null },
+      ...(moving ? { type: target } : {}),
     }
     try {
       const res = isNew ? await api.post(`/api/admin/content/${type}`, payload) : await api.put(`/api/admin/content/${type}/${id}`, payload)
-      const f = fromServer(res.data, type)
+      const f = fromServer(res.data, target)
       setForm(f)
       setSaved(JSON.stringify(f))
       setServer(res.data)
       const verb = nextStatus === 'published' ? (form.status === 'published' ? 'Saved and still published' : 'Published') : nextStatus === 'archived' ? 'Archived' : 'Saved as draft'
-      setNotice({ error: null, success: `${verb}.` })
-      showToast(`${verb}.`)
-      if (isNew) navigate(`/admin/content/${type}/${res.data.id}`, { replace: true })
+      const msg = moving ? `${verb} and moved to ${TYPE_META[target].plural}.` : `${verb}.`
+      setNotice({ error: null, success: msg })
+      showToast(msg)
+      if (isNew || moving) navigate(`/admin/content/${target}/${res.data.id}`, { replace: true })
     } catch (err) {
       handleAuthError(err)
       setErrors(err.fields || {})
@@ -258,7 +277,8 @@ export default function ContentEditor() {
   if (load.loading) return <div className="admin-body"><Loading /></div>
   if (load.error) return <div className="admin-body"><ErrorState error={load.error} /></div>
 
-  const ev = form.event
+  const ev = form.type === 'blog' ? null : form.event
+  const formMeta = TYPE_META[form.type]
   return (
     <>
       <AdminHeader
@@ -294,6 +314,13 @@ export default function ContentEditor() {
             <div className="panel">
               <div className="panel-head"><h2>Publishing</h2><StatusBadge status={form.status} /></div>
               <div className="panel-body">
+                {!isNew && (
+                  <SelectField label="Section" value={form.type} onChange={(v) => set({ type: v })}
+                    options={Object.entries(TYPE_META).map(([k, m]) => ({ value: k, label: m.plural }))}
+                    hint={form.type !== type
+                      ? `Moves to ${formMeta.plural} when you save.${form.type === 'blog' ? ' Date and venue details are removed.' : ' Fill in the details below.'}`
+                      : 'Change to move this item to Blogs, Events or Meetups.'} />
+                )}
                 {server?.published_at && <p className="muted" style={{ fontSize: '0.88rem' }}>First published {new Date(server.published_at).toLocaleString()}</p>}
                 {server?.announced_at && <p className="muted" style={{ fontSize: '0.88rem' }}>Subscribers were notified.</p>}
                 {form.status !== 'published' && !server?.announced_at && (
@@ -375,7 +402,7 @@ export default function ContentEditor() {
 
         {ev && (
           <div className="panel">
-            <div className="panel-head"><h2>{meta.label} details</h2></div>
+            <div className="panel-head"><h2>{formMeta.label} details</h2></div>
             <div className="panel-body form-grid two">
               <TextField label="Starts" type="datetime-local" required value={ev.starts_local} onChange={(v) => setEvent({ starts_local: v })} error={errors['event.starts_local']} />
               <TextField label="Ends" type="datetime-local" value={ev.ends_local} onChange={(v) => setEvent({ ends_local: v })} error={errors['event.ends_local']} />
@@ -428,7 +455,7 @@ export default function ContentEditor() {
             setGalleryPicker(false)
           }} />
       )}
-      {preview && <PreviewModal form={form} type={type} onClose={() => setPreview(false)} />}
+      {preview && <PreviewModal form={{ ...form, event: ev }} type={form.type} onClose={() => setPreview(false)} />}
     </>
   )
 }

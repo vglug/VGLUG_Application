@@ -63,13 +63,17 @@ def serialize_event(item: ContentItem) -> dict | None:
 
 
 def card_image(item: ContentItem):
-    """Image for listing cards: the cover, or failing that the first image used in the body."""
+    """Image for listing cards: the cover, else the first image used in the body, else the first gallery image."""
     if item.cover is not None:
         return item.cover
     if match := MEDIA_REF_RE.search(item.body_md or ""):
         for link in item.media_links:
             if link.media.relative_path == match.group(1) and link.media.kind == "image":
                 return link.media
+    # media_links is ordered by position, so this is the first image as arranged in the gallery.
+    for link in item.media_links:
+        if link.in_gallery and link.media.kind == "image":
+            return link.media
     return None
 
 

@@ -47,6 +47,12 @@ class ContentIn(BaseModel):
     tags: list[str] = Field(default_factory=list, max_length=60)
     # Clears the "needs review" flag on an imported post.
     mark_reviewed: bool = False
+    # On update: move the item to another section (blog, event or meetup).
+    type: Literal["blog", "event", "meetup"] | None = None
+
+
+class MoveIn(BaseModel):
+    type: Literal["blog", "event", "meetup"]
 
 
 def _clean_terms(values: list[str]) -> list[str]:
@@ -97,6 +103,27 @@ def _admin_payload(item: ContentItem) -> dict:
     data = serialize_admin(item)
     data["event_form"] = _event_local(item)
     return data
+
+
+def _unique_slug(ctype: str, slug: str, exclude_id: int | None) -> str:
+    """Return slug, or slug-2, slug-3… if another item of this type already uses it."""
+    candidate, n = slug, 2
+    while db.session.scalar(
+        select(ContentItem.id).where(ContentItem.type == ctype, ContentItem.slug == candidate, ContentItem.id != exclude_id)
+    ):
+        suffix = f"-{n}"
+        candidate = slug[: 200 - len(suffix)] + suffix
+        n += 1
+    return candidate
+
+
+def _change_type(item: ContentItem, new_type: str):
+    """Move an item to another section. Blogs have no date or venue, so those are dropped."""
+    if new_type == item.type:
+        return
+    item.type = new_type
+    if new_type == "blog":
+        item.event = None
 
 
 def _apply(item: ContentItem, data: ContentIn):
@@ -239,11 +266,40 @@ def create_item(ctype: str):
 def update_item(ctype: str, content_id: int):
     item = _get_item(ctype, content_id)
     previous_media = {item.cover_media_id} | {link.media_id for link in item.media_links}
-    _apply(item, parse_body(ContentIn))
+    data = parse_body(ContentIn)
+    if data.type and data.type != item.type:
+        # Validation in _apply then runs for the new section (e.g. events need a start date).
+        _change_type(item, data.type)
+        try:
+            _apply(item, data)
+        except Exception:
+            db.session.rollback()  # A rejected save must not leave the item half-moved.
+            raise
+    else:
+        _apply(item, data)
     db.session.commit()
     # Files that were replaced and are no longer used anywhere are cleaned up.
     current = {item.cover_media_id} | {link.media_id for link in item.media_links}
     delete_if_unreferenced({m for m in previous_media - current if m})
+    return ok(_admin_payload(item))
+
+
+@bp.post("/content/<ctype>/<int:content_id>/move")
+@admin_required()
+def move_item(ctype: str, content_id: int):
+    """Move an item between blogs, events and meetups without opening the editor."""
+    item = _get_item(ctype, content_id)
+    target = parse_body(MoveIn).type
+    if target in ("event", "meetup") and item.event is None:
+        fail(
+            {"type": "Add a start date and time first: open the editor, change the type and save."},
+            "This item has no date yet.",
+        )
+    if target != item.type:
+        item.slug = _unique_slug(target, item.slug, item.id)
+        _change_type(item, target)
+        item.updated_by_id = current_admin().id
+        db.session.commit()
     return ok(_admin_payload(item))
 
 

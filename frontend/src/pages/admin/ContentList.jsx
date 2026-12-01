@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, qs } from '../../api/client'
 import Icon from '../../components/Icon'
 import { showToast } from '../../components/Interactions'
@@ -18,6 +18,8 @@ export default function ContentList() {
   const [search, setSearch] = useState(q)
   const res = useApi(meta ? `/api/admin/content/${type}${qs({ status, q, page })}` : null)
   const confirm = useConfirm()
+  const navigate = useNavigate()
+  const [moving, setMoving] = useState(null)
 
   if (!meta) return <div className="admin-body"><EmptyState title="Unknown content type" /></div>
 
@@ -42,6 +44,33 @@ export default function ContentList() {
       res.reload()
     } catch (err) {
       showToast(err.message)
+    }
+  }
+
+  const moveTo = async (item, target) => {
+    const to = TYPE_META[target]
+    // A blog has no date yet: open the editor with the new type chosen so the date can be added before saving.
+    if (target !== 'blog' && !item.event) {
+      navigate(`/admin/content/${type}/${item.id}?moveTo=${target}`)
+      return
+    }
+    const ok = await confirm({
+      title: `Move “${item.title}” to ${to.plural}?`,
+      message: target === 'blog'
+        ? 'It will be listed under Blogs. Its date, venue and registration details are removed. Likes, comments and media are kept. The public link changes.'
+        : `It will be listed under ${to.plural} with the same date and details. Likes, comments and media are kept. The public link changes.`,
+      confirmLabel: `Move to ${to.plural}`,
+    })
+    if (!ok) return
+    setMoving(item.id)
+    try {
+      await api.post(`/api/admin/content/${type}/${item.id}/move`, { type: target })
+      showToast(`Moved “${item.title}” to ${to.plural}.`)
+      res.reload()
+    } catch (err) {
+      showToast(err.fields?.type || err.message)
+    } finally {
+      setMoving(null)
     }
   }
 
@@ -79,7 +108,7 @@ export default function ContentList() {
                     <th scope="col">Status</th>
                     <th scope="col">{type === 'blog' ? 'Published' : 'When'}</th>
                     <th scope="col">Engagement</th>
-                    <th scope="col"><span className="visually-hidden">Actions</span></th>
+                    <th scope="col" className="actions-col">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -98,13 +127,27 @@ export default function ContentList() {
                       </td>
                       <td>
                         <div className="row-actions">
-                          {item.status === 'published' && (
-                            <a className="btn btn-ghost btn-sm" href={item.path} target="_blank" rel="noopener noreferrer" aria-label={`View “${item.title}” on the site`}>
+                          {/* 1. View — kept in place (disabled) for unpublished items so every row lines up. */}
+                          {item.status === 'published' ? (
+                            <a className="btn btn-ghost btn-sm" href={item.path} target="_blank" rel="noopener noreferrer" aria-label={`View “${item.title}” on the site`} title="View on site">
                               <Icon name="eye" />
                             </a>
+                          ) : (
+                            <button type="button" className="btn btn-ghost btn-sm" disabled aria-label="Not published, nothing to view" title="Not published yet"><Icon name="eye" /></button>
                           )}
-                          <Link className="btn btn-outline btn-sm" to={`/admin/content/${type}/${item.id}`}><Icon name="edit" /> Edit</Link>
-                          <button className="btn btn-ghost btn-sm" onClick={() => remove(item)} aria-label={`Delete “${item.title}”`}><Icon name="trash" /></button>
+                          {/* 2. Edit */}
+                          <Link className="btn btn-outline btn-sm" to={`/admin/content/${type}/${item.id}`} aria-label={`Edit “${item.title}”`} title="Edit"><Icon name="edit" /></Link>
+                          {/* 3. Move (asks for confirmation) */}
+                          <select className="select select-sm" value="" disabled={moving === item.id}
+                            aria-label={`Move “${item.title}” to another section`} title="Move to another section"
+                            onChange={(e) => e.target.value && moveTo(item, e.target.value)}>
+                            <option value="">{moving === item.id ? 'Moving…' : 'Move to…'}</option>
+                            {Object.entries(TYPE_META).filter(([k]) => k !== type).map(([k, m]) => (
+                              <option key={k} value={k}>{m.plural}</option>
+                            ))}
+                          </select>
+                          {/* 4. Delete (asks for confirmation) */}
+                          <button type="button" className="btn btn-ghost btn-sm" onClick={() => remove(item)} aria-label={`Delete “${item.title}”`} title="Delete"><Icon name="trash" /></button>
                         </div>
                       </td>
                     </tr>
