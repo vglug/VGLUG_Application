@@ -36,6 +36,14 @@ const EMPTY_EVENT = {
   online_url: '', registration_url: '', registration_info: '', event_status: 'scheduled',
 }
 
+// ISO timestamp -> value for <input type="datetime-local"> in the browser's time zone.
+function toLocalInput(iso) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
 const splitTerms = (text) => text.split(',').map((t) => t.trim()).filter(Boolean)
 
 function fromServer(item, type) {
@@ -44,13 +52,13 @@ function fromServer(item, type) {
     author_name: item?.author_name || '',
     categories: (item?.categories || []).join(', '),
     tags: (item?.tags || []).join(', '),
-    mark_reviewed: false,
     title: item?.title || '',
     slug: item?.slug || '',
     slugTouched: Boolean(item),
     summary: item?.summary || '',
     body_md: item?.body_md || '',
     status: item?.status || 'draft',
+    published_local: toLocalInput(item?.published_at),
     cover: item?.cover || null,
     gallery: item?.gallery || [],
     // Kept for blogs too, so switching the section to event/meetup shows an empty date form.
@@ -62,6 +70,7 @@ function validate(form, type, nextStatus) {
   const e = {}
   if (!form.title.trim()) e.title = 'A title is required.'
   if (form.slug && !SLUG_RE.test(form.slug)) e.slug = 'Use lowercase letters, numbers and single hyphens.'
+  if (form.published_local && new Date(form.published_local) > new Date()) e.published_at = 'The published date cannot be in the future.'
   if (nextStatus === 'published' && form.body_md.trim().length < 20) e.body_md = 'Write at least a short body before publishing.'
   if (type !== 'blog') {
     const ev = form.event
@@ -187,9 +196,11 @@ export default function ContentEditor() {
       author_name: form.author_name,
       categories: splitTerms(form.categories),
       tags: splitTerms(form.tags),
-      mark_reviewed: form.mark_reviewed,
       event: target === 'blog' ? null : { ...form.event, ends_local: form.event.ends_local || null },
       ...(moving ? { type: target } : {}),
+      // Only send the date when it was changed, so saving never rewrites the stored time.
+      ...(form.published_local && form.published_local !== toLocalInput(server?.published_at)
+        ? { published_at: new Date(form.published_local).toISOString() } : {}),
     }
     try {
       const res = isNew ? await api.post(`/api/admin/content/${type}`, payload) : await api.put(`/api/admin/content/${type}/${id}`, payload)
@@ -321,35 +332,17 @@ export default function ContentEditor() {
                       ? `Moves to ${formMeta.plural} when you save.${form.type === 'blog' ? ' Date and venue details are removed.' : ' Fill in the details below.'}`
                       : 'Change to move this item to Blogs, Events or Meetups.'} />
                 )}
-                {server?.published_at && <p className="muted" style={{ fontSize: '0.88rem' }}>First published {new Date(server.published_at).toLocaleString()}</p>}
+                <TextField label="Published date" type="datetime-local" value={form.published_local}
+                  onChange={(v) => set({ published_local: v })} error={errors.published_at}
+                  hint={form.published_local
+                    ? 'Shown on the page and used to order listings (your local time).'
+                    : 'Set automatically when you publish. Pick a date to backdate the post.'} />
                 {server?.announced_at && <p className="muted" style={{ fontSize: '0.88rem' }}>Subscribers were notified.</p>}
                 {form.status !== 'published' && !server?.announced_at && (
                   <p className="muted" style={{ fontSize: '0.88rem' }}>Publishing notifies email subscribers once.</p>
                 )}
               </div>
             </div>
-            {server?.source_url && (
-              <div className="panel">
-                <div className="panel-head">
-                  <h2>Imported post</h2>
-                  {server.import_status === 'needs_review' && <span className="badge badge-draft">Needs review</span>}
-                </div>
-                <div className="panel-body">
-                  <p className="muted" style={{ fontSize: '0.88rem' }}>
-                    Imported from the old website.{' '}
-                    <a href={server.source_url} target="_blank" rel="noopener noreferrer">Open the original post <Icon name="external" /></a>
-                  </p>
-                  {server.import_notes && (
-                    <ul className="muted" style={{ fontSize: '0.88rem', paddingLeft: '1.1rem', overflowWrap: 'anywhere' }}>
-                      {server.import_notes.split('\n').map((note) => <li key={note}>{note}</li>)}
-                    </ul>
-                  )}
-                  {server.import_status === 'needs_review' && (
-                    <Checkbox label="Mark as reviewed when saving" checked={form.mark_reviewed} onChange={(v) => set({ mark_reviewed: v })} />
-                  )}
-                </div>
-              </div>
-            )}
             <div className="panel">
               <div className="panel-head"><h2>Author and topics</h2></div>
               <div className="panel-body">

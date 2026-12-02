@@ -3092,3 +3092,75 @@ body:has(.save-bar) .back-to-top {
   max-width: 640px;
   margin: 0 auto;
 }
+/* ---- Full-size image viewer (detail pages) ---- */
+.zoomable { display: block; width: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; }
+.zoomable img { display: block; transition: opacity 0.15s ease; }
+.zoomable:hover img { opacity: 0.88; }
+.zoomable-img { cursor: zoom-in; }
+
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-6) var(--space-4);
+  background: rgba(10, 6, 8, 0.92);
+  animation: lightbox-in 0.15s ease-out;
+}
+.lightbox-figure {
+  grid-column: 2;
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  height: 100%;
+}
+.lightbox-figure img {
+  max-width: 100%;
+  max-height: calc(100vh - 140px);
+  object-fit: contain;
+  background: #111;
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+}
+.lightbox-figure figcaption {
+  display: flex;
+  gap: var(--space-4);
+  justify-content: center;
+  margin-top: var(--space-3);
+  color: #eee;
+  font-size: 0.95rem;
+  text-align: center;
+}
+.lightbox-count { font-family: var(--font-mono); color: #bbb; }
+.lightbox-btn {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.45);
+  color: #fff;
+  cursor: pointer;
+}
+.lightbox-btn:hover { background: rgba(255, 255, 255, 0.18); }
+.lightbox-btn:focus-visible { outline: 3px solid #8ab4ff; outline-offset: 2px; }
+.lightbox-prev { grid-column: 1; }
+.lightbox-next { grid-column: 3; }
+.lightbox-close { position: absolute; top: var(--space-3); right: var(--space-3); }
+
+@media (max-width: 640px) {
+  .lightbox { grid-template-columns: 1fr; padding: var(--space-7) var(--space-2) var(--space-8); }
+  .lightbox-figure { grid-column: 1; }
+  .lightbox-prev, .lightbox-next { position: absolute; bottom: var(--space-3); }
+  .lightbox-prev { left: calc(50% - 60px); }
+  .lightbox-next { left: calc(50% + 12px); }
+}
+
+@keyframes lightbox-in { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .lightbox { animation: none; } }

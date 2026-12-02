@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import Comments from '../../components/Comments'
 import ContentCard from '../../components/ContentCard'
 import Html from '../../components/Html'
 import Icon from '../../components/Icon'
+import Lightbox from '../../components/Lightbox'
 import { LikeButton, ShareButton } from '../../components/Interactions'
 import { ErrorState, Loading, NotFoundState } from '../../components/States'
 import { useApi, useDocumentTitle } from '../../hooks/useApi'
@@ -62,7 +63,26 @@ export function EventPanel({ event, title, children, className = '' }) {
   )
 }
 
-function GalleryItem({ media }) {
+const IMAGE_HREF = /\.(png|jpe?g|gif|webp|avif|svg)([?#]|$)/i
+
+// Images in the article body, in reading order, for the viewer.
+function bodyImages(root) {
+  if (!root) return []
+  return [...root.querySelectorAll('img')].map((img) => {
+    const a = img.closest('a')
+    const href = a?.getAttribute('href') || ''
+    // A link around an image often points to the full-size file: show that one.
+    const full = href && (href.startsWith('/media/') || IMAGE_HREF.test(href)) ? a.href : img.currentSrc || img.src
+    return {
+      src: full,
+      alt: img.getAttribute('alt') || '',
+      caption: img.closest('figure')?.querySelector('figcaption')?.textContent || img.getAttribute('title') || '',
+      el: img,
+    }
+  })
+}
+
+function GalleryItem({ media, onOpen }) {
   const [failed, setFailed] = useState(false)
   if (failed) return <figure><p className="media-fallback">This media could not be loaded.</p></figure>
   return (
@@ -70,9 +90,9 @@ function GalleryItem({ media }) {
       {media.kind === 'video' ? (
         <video src={media.url} controls preload="metadata" playsInline onError={() => setFailed(true)} title={media.alt_text || undefined} />
       ) : (
-        <a href={media.url} target="_blank" rel="noopener noreferrer" aria-label={`Open image${media.alt_text ? `: ${media.alt_text}` : ''} in a new tab`}>
+        <button type="button" className="zoomable" onClick={onOpen} aria-label={`View image${media.alt_text ? `: ${media.alt_text}` : ''} full size`}>
           <img src={media.thumb_url} alt={media.alt_text || ''} loading="lazy" decoding="async" width={media.width || 800} height={media.height || 600} onError={() => setFailed(true)} />
-        </a>
+        </button>
       )}
       {media.caption && <figcaption>{media.caption}</figcaption>}
     </figure>
@@ -87,7 +107,51 @@ export default function DetailPage({ type }) {
   const res = useApi(Number.isFinite(id) && id > 0 ? `/api/content/${type}/${id}` : null)
   const item = res.data
   const [commentBump, setCommentBump] = useState(0)
+  const [viewer, setViewer] = useState(null) // { images, index }
+  const bodyRef = useRef(null)
   useDocumentTitle(item?.title || meta.label)
+
+  const galleryImages = (item?.gallery || []).filter((m) => m.kind === 'image')
+  // Body images first, then gallery images not already shown in the body.
+  const viewerImages = () => {
+    const body = bodyImages(bodyRef.current)
+    const seen = new Set(body.map((b) => b.src))
+    const gallery = galleryImages
+      .map((m) => ({ src: new URL(m.url, window.location.href).href, alt: m.alt_text || '', caption: m.caption || '', id: m.id }))
+      .filter((g) => !seen.has(g.src))
+    return [...body, ...gallery]
+  }
+  const openImage = (match) => {
+    const images = viewerImages()
+    const index = images.findIndex(match)
+    if (index >= 0) setViewer({ images, index })
+  }
+  const closeViewer = useCallback(() => setViewer(null), [])
+  const setViewerIndex = useCallback((index) => setViewer((v) => ({ ...v, index })), [])
+
+  // Make article images reachable by keyboard and show a zoom cursor.
+  useEffect(() => {
+    bodyRef.current?.querySelectorAll('img').forEach((img) => {
+      const href = img.closest('a')?.getAttribute('href')
+      if (href && !(href.startsWith('/media/') || IMAGE_HREF.test(href))) return // a real link: leave it alone
+      img.classList.add('zoomable-img')
+      img.tabIndex = 0
+      img.setAttribute('role', 'button')
+      img.setAttribute('aria-label', `View image${img.alt ? `: ${img.alt}` : ''} full size`)
+    })
+  }, [item?.body_html])
+
+  const onBodyActivate = (e) => {
+    if (e.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ') return
+    const img = e.target.closest?.('img')
+    if (!img || e.defaultPrevented) return
+    const a = img.closest('a')
+    const href = a?.getAttribute('href') || ''
+    // Images that link to another page keep working as links.
+    if (a && !(href.startsWith('/media/') || IMAGE_HREF.test(href))) return
+    e.preventDefault()
+    openImage((x) => x.el === img)
+  }
 
   // Canonicalise the URL (e.g. after a slug change) without adding a history entry.
   useEffect(() => {
@@ -166,12 +230,14 @@ export default function DetailPage({ type }) {
               {item.cover.caption && <figcaption>{item.cover.caption}</figcaption>}
             </figure>
           )}
-          <Html html={item.body_html} className="prose post-body" />
+          <div ref={bodyRef} onClick={onBodyActivate} onKeyDown={onBodyActivate}>
+            <Html html={item.body_html} className="prose post-body" />
+          </div>
           {item.gallery?.length > 0 && (
             <section aria-labelledby="gallery-title" className="post-gallery">
               <h2 id="gallery-title">Gallery</h2>
               <div className="gallery">
-                {item.gallery.map((m) => <GalleryItem key={m.id} media={m} />)}
+                {item.gallery.map((m) => <GalleryItem key={m.id} media={m} onOpen={() => openImage((x) => x.id === m.id || x.src === new URL(m.url, window.location.href).href)} />)}
               </div>
             </section>
           )}
@@ -205,6 +271,7 @@ export default function DetailPage({ type }) {
           </div>
         </section>
       )}
+      {viewer && <Lightbox images={viewer.images} index={viewer.index} onIndex={setViewerIndex} onClose={closeViewer} />}
     </article>
   )
 }

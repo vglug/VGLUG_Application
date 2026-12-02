@@ -49,6 +49,8 @@ class ContentIn(BaseModel):
     mark_reviewed: bool = False
     # On update: move the item to another section (blog, event or meetup).
     type: Literal["blog", "event", "meetup"] | None = None
+    # Sent only when the admin changes the published date; omitted keeps the stored date.
+    published_at: datetime | None = None
 
 
 class MoveIn(BaseModel):
@@ -144,6 +146,14 @@ def _apply(item: ContentItem, data: ContentIn):
         if cover is None or cover.kind != "image":
             errors["cover_media_id"] = "Choose an uploaded image as the cover."
 
+    published_at = None
+    if data.published_at is not None:
+        published_at = data.published_at
+        if published_at.tzinfo is None:
+            published_at = published_at.replace(tzinfo=timezone.utc)
+        if published_at > utcnow():
+            errors["published_at"] = "The published date cannot be in the future."
+
     if data.status == "published":
         if len(data.body_md.strip()) < 20:
             errors["body_md"] = "Write at least a short body before publishing."
@@ -210,7 +220,9 @@ def _apply(item: ContentItem, data: ContentIn):
 
     was_published = item.status == "published"
     item.status = data.status
-    if data.status == "published" and not was_published and item.published_at is None:
+    if published_at is not None:
+        item.published_at = published_at
+    elif data.status == "published" and not was_published and item.published_at is None:
         item.published_at = utcnow()
 
     sync_content_media(item, data.gallery_ids)
@@ -235,9 +247,16 @@ def list_items(ctype: str):
         like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         stmt = stmt.where(or_(ContentItem.title.ilike(like), ContentItem.slug.ilike(like)))
     total = db.session.scalar(select(func.count()).select_from(stmt.subquery()))
+    # Stable order, so editing an item does not move it: events and meetups by start date,
+    # blogs by published date (never-published drafts first), newest first.
+    if ctype in ("event", "meetup"):
+        stmt = stmt.outerjoin(EventDetails, EventDetails.content_id == ContentItem.id)
+        order = [EventDetails.starts_at.desc().nulls_first(), ContentItem.id.desc()]
+    else:
+        order = [ContentItem.published_at.desc().nulls_first(), ContentItem.created_at.desc(), ContentItem.id.desc()]
     items = db.session.scalars(
         stmt.options(selectinload(ContentItem.event), selectinload(ContentItem.cover), selectinload(ContentItem.author))
-        .order_by(ContentItem.updated_at.desc())
+        .order_by(*order)
         .offset((page - 1) * per_page)
         .limit(per_page)
     ).all()

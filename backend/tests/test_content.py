@@ -114,3 +114,46 @@ def test_move_between_sections(client, admin):
     r = admin.put(f"/api/admin/content/event/{ev['id']}", json=payload)
     assert r.status_code == 422 and "event.starts_local" in r.get_json()["error"]["fields"]
     assert client.get(f"/api/content/event/{ev['id']}").status_code == 200
+
+
+def test_edit_published_date(client, admin):
+    item = make_content(admin, title="Old news")
+    base = {"title": "Old news", "body_md": "Body text long enough to publish.", "status": "published"}
+    r = admin.put(f"/api/admin/content/blog/{item['id']}", json={**base, "published_at": "2020-03-15T10:30:00Z"})
+    assert r.status_code == 200 and r.get_json()["data"]["published_at"].startswith("2020-03-15T10:30")
+    # Saving without the field keeps the edited date.
+    r = admin.put(f"/api/admin/content/blog/{item['id']}", json=base)
+    assert r.get_json()["data"]["published_at"].startswith("2020-03-15T10:30")
+    assert client.get(f"/api/content/blog/{item['id']}").get_json()["data"]["published_at"].startswith("2020-03-15")
+    # Future dates are rejected.
+    r = admin.put(f"/api/admin/content/blog/{item['id']}", json={**base, "published_at": "2999-01-01T00:00:00Z"})
+    assert r.status_code == 422 and "published_at" in r.get_json()["error"]["fields"]
+    # A draft can be backdated before it is first published.
+    draft = make_content(admin, title="Backdated", status="draft")
+    r = admin.put(f"/api/admin/content/blog/{draft['id']}", json={**base, "title": "Backdated", "published_at": "2021-01-01T00:00:00Z"})
+    assert r.get_json()["data"]["published_at"].startswith("2021-01-01")
+
+
+def test_listings_sorted_by_start_or_published_date(client, admin):
+    def ev(title, when):
+        return make_content(admin, ctype="event", title=title, event={"starts_local": when, "timezone": "UTC"})
+    mid = ev("Mid", "2025-06-01T10:00")
+    ev("Newest", "2027-01-01T10:00")
+    ev("Oldest", "2020-01-01T10:00")
+    titles = lambda url: [i["title"] for i in client.get(url).get_json()["data"]]  # noqa: E731
+    assert titles("/api/content?type=event") == ["Newest", "Mid", "Oldest"]
+
+    # Editing an item keeps its place in the admin list (no jump to the top).
+    payload = {"title": "Mid", "body_md": "Body text long enough to publish.", "status": "published",
+               "event": {"starts_local": "2025-06-01T10:00", "timezone": "UTC"}}
+    assert admin.put(f"/api/admin/content/event/{mid['id']}", json=payload).status_code == 200
+    admin_titles = [i["title"] for i in admin.get("/api/admin/content/event").get_json()["data"]]
+    assert admin_titles == ["Newest", "Mid", "Oldest"]
+
+    # Blogs follow the published date, newest first.
+    old = make_content(admin, title="Old blog")
+    make_content(admin, title="New blog")
+    base = {"title": "Old blog", "body_md": "Body text long enough to publish.", "status": "published"}
+    admin.put(f"/api/admin/content/blog/{old['id']}", json={**base, "published_at": "2020-01-01T00:00:00Z"})
+    assert titles("/api/content?type=blog") == ["New blog", "Old blog"]
+    assert [i["title"] for i in admin.get("/api/admin/content/blog").get_json()["data"]] == ["New blog", "Old blog"]
