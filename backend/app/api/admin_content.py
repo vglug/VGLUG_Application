@@ -42,6 +42,30 @@ class ContentIn(BaseModel):
     cover_media_id: int | None = None
     gallery_ids: list[int] = Field(default_factory=list, max_length=50)
     event: EventIn | None = None
+    author_name: str = Field(default="", max_length=120)
+    categories: list[str] = Field(default_factory=list, max_length=30)
+    tags: list[str] = Field(default_factory=list, max_length=60)
+    # Clears the "needs review" flag on an imported post.
+    mark_reviewed: bool = False
+    # On update: move the item to another section (blog, event or meetup).
+    type: Literal["blog", "event", "meetup"] | None = None
+    # Sent only when the admin changes the published date; omitted keeps the stored date.
+    published_at: datetime | None = None
+
+
+class MoveIn(BaseModel):
+    type: Literal["blog", "event", "meetup"]
+
+
+def _clean_terms(values: list[str]) -> list[str]:
+    """Trim, drop blanks and case-insensitive duplicates, keep the given order."""
+    seen, out = set(), []
+    for value in values:
+        term = " ".join(value.split())[:80]
+        if term and term.casefold() not in seen:
+            seen.add(term.casefold())
+            out.append(term)
+    return out
 
 
 def _check_type(ctype: str):
@@ -83,6 +107,27 @@ def _admin_payload(item: ContentItem) -> dict:
     return data
 
 
+def _unique_slug(ctype: str, slug: str, exclude_id: int | None) -> str:
+    """Return slug, or slug-2, slug-3… if another item of this type already uses it."""
+    candidate, n = slug, 2
+    while db.session.scalar(
+        select(ContentItem.id).where(ContentItem.type == ctype, ContentItem.slug == candidate, ContentItem.id != exclude_id)
+    ):
+        suffix = f"-{n}"
+        candidate = slug[: 200 - len(suffix)] + suffix
+        n += 1
+    return candidate
+
+
+def _change_type(item: ContentItem, new_type: str):
+    """Move an item to another section. Blogs have no date or venue, so those are dropped."""
+    if new_type == item.type:
+        return
+    item.type = new_type
+    if new_type == "blog":
+        item.event = None
+
+
 def _apply(item: ContentItem, data: ContentIn):
     errors = {}
     title = " ".join(data.title.split())
@@ -100,6 +145,14 @@ def _apply(item: ContentItem, data: ContentIn):
         cover = db.session.get(Media, data.cover_media_id)
         if cover is None or cover.kind != "image":
             errors["cover_media_id"] = "Choose an uploaded image as the cover."
+
+    published_at = None
+    if data.published_at is not None:
+        published_at = data.published_at
+        if published_at.tzinfo is None:
+            published_at = published_at.replace(tzinfo=timezone.utc)
+        if published_at > utcnow():
+            errors["published_at"] = "The published date cannot be in the future."
 
     if data.status == "published":
         if len(data.body_md.strip()) < 20:
@@ -153,6 +206,11 @@ def _apply(item: ContentItem, data: ContentIn):
     item.body_md = data.body_md
     item.cover_media_id = data.cover_media_id
     item.updated_by_id = admin.id
+    item.author_name = " ".join(data.author_name.split())
+    item.categories = _clean_terms(data.categories)
+    item.tags = _clean_terms(data.tags)
+    if data.mark_reviewed and item.import_status == "needs_review":
+        item.import_status = "imported"
     if event_values:
         if item.event is None:
             item.event = EventDetails(**event_values)
@@ -162,7 +220,9 @@ def _apply(item: ContentItem, data: ContentIn):
 
     was_published = item.status == "published"
     item.status = data.status
-    if data.status == "published" and not was_published and item.published_at is None:
+    if published_at is not None:
+        item.published_at = published_at
+    elif data.status == "published" and not was_published and item.published_at is None:
         item.published_at = utcnow()
 
     sync_content_media(item, data.gallery_ids)
@@ -180,14 +240,23 @@ def list_items(ctype: str):
     status = request.args.get("status")
     if status in ("draft", "published", "archived"):
         stmt = stmt.where(ContentItem.status == status)
+    elif status == "needs_review":
+        stmt = stmt.where(ContentItem.import_status == "needs_review")
     q = (request.args.get("q") or "").strip()[:100]
     if q:
         like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
         stmt = stmt.where(or_(ContentItem.title.ilike(like), ContentItem.slug.ilike(like)))
     total = db.session.scalar(select(func.count()).select_from(stmt.subquery()))
+    # Stable order, so editing an item does not move it: events and meetups by start date,
+    # blogs by published date (never-published drafts first), newest first.
+    if ctype in ("event", "meetup"):
+        stmt = stmt.outerjoin(EventDetails, EventDetails.content_id == ContentItem.id)
+        order = [EventDetails.starts_at.desc().nulls_first(), ContentItem.id.desc()]
+    else:
+        order = [ContentItem.published_at.desc().nulls_first(), ContentItem.created_at.desc(), ContentItem.id.desc()]
     items = db.session.scalars(
         stmt.options(selectinload(ContentItem.event), selectinload(ContentItem.cover), selectinload(ContentItem.author))
-        .order_by(ContentItem.updated_at.desc())
+        .order_by(*order)
         .offset((page - 1) * per_page)
         .limit(per_page)
     ).all()
@@ -216,11 +285,40 @@ def create_item(ctype: str):
 def update_item(ctype: str, content_id: int):
     item = _get_item(ctype, content_id)
     previous_media = {item.cover_media_id} | {link.media_id for link in item.media_links}
-    _apply(item, parse_body(ContentIn))
+    data = parse_body(ContentIn)
+    if data.type and data.type != item.type:
+        # Validation in _apply then runs for the new section (e.g. events need a start date).
+        _change_type(item, data.type)
+        try:
+            _apply(item, data)
+        except Exception:
+            db.session.rollback()  # A rejected save must not leave the item half-moved.
+            raise
+    else:
+        _apply(item, data)
     db.session.commit()
     # Files that were replaced and are no longer used anywhere are cleaned up.
     current = {item.cover_media_id} | {link.media_id for link in item.media_links}
     delete_if_unreferenced({m for m in previous_media - current if m})
+    return ok(_admin_payload(item))
+
+
+@bp.post("/content/<ctype>/<int:content_id>/move")
+@admin_required()
+def move_item(ctype: str, content_id: int):
+    """Move an item between blogs, events and meetups without opening the editor."""
+    item = _get_item(ctype, content_id)
+    target = parse_body(MoveIn).type
+    if target in ("event", "meetup") and item.event is None:
+        fail(
+            {"type": "Add a start date and time first: open the editor, change the type and save."},
+            "This item has no date yet.",
+        )
+    if target != item.type:
+        item.slug = _unique_slug(target, item.slug, item.id)
+        _change_type(item, target)
+        item.updated_by_id = current_admin().id
+        db.session.commit()
     return ok(_admin_payload(item))
 
 

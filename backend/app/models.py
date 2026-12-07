@@ -66,6 +66,8 @@ class Media(TimestampMixin, db.Model):
     caption = db.Column(db.String(500), nullable=False, default="")
     status = db.Column(db.String(10), nullable=False, default="ready")
     uploaded_by_id = db.Column(db.Integer, db.ForeignKey("admins.id", ondelete="SET NULL"))
+    # Where an imported file was downloaded from; lets a re-run reuse it instead of downloading again.
+    source_url = db.Column(db.String(1000), index=True)
 
     __table_args__ = (
         CheckConstraint("storage_provider = 'local'", name="provider_local"),
@@ -92,6 +94,15 @@ class ContentItem(TimestampMixin, db.Model):
     published_at = db.Column(db.DateTime(timezone=True))
     # Set once when announcement emails are queued, so re-publishing never re-sends.
     announced_at = db.Column(db.DateTime(timezone=True))
+    # Byline shown instead of the admin account's name (e.g. the original author of an imported post).
+    author_name = db.Column(db.String(120), nullable=False, default="", server_default="")
+    categories = db.Column(JSONB, nullable=False, default=list, server_default="[]")
+    tags = db.Column(JSONB, nullable=False, default=list, server_default="[]")
+    # Provenance of imported posts. source_url is the stable identifier that prevents duplicate imports.
+    source_url = db.Column(db.String(500))
+    source_modified_at = db.Column(db.DateTime(timezone=True))
+    import_status = db.Column(db.String(20), nullable=False, default="", server_default="")
+    import_notes = db.Column(db.Text, nullable=False, default="", server_default="")
 
     cover = db.relationship("Media", foreign_keys=[cover_media_id])
     author = db.relationship("Admin", foreign_keys=[author_id])
@@ -102,6 +113,8 @@ class ContentItem(TimestampMixin, db.Model):
 
     __table_args__ = (
         UniqueConstraint("type", "slug", name="uq_content_items_type_slug"),
+        UniqueConstraint("source_url", name="uq_content_items_source_url"),
+        CheckConstraint("import_status IN ('', 'imported', 'needs_review')", name="import_status_valid"),
         CheckConstraint("type IN ('blog', 'event', 'meetup')", name="type_valid"),
         CheckConstraint("status IN ('draft', 'published', 'archived')", name="status_valid"),
         Index("ix_content_items_public_listing", "type", "status", "published_at"),
@@ -110,6 +123,10 @@ class ContentItem(TimestampMixin, db.Model):
     @property
     def is_public(self) -> bool:
         return self.status == "published"
+
+    @property
+    def byline(self) -> str:
+        return self.author_name or (self.author.public_name if self.author else "VGLUG")
 
 
 class EventDetails(db.Model):
@@ -282,6 +299,12 @@ class FooterSettings(db.Model):
     donation_text = db.Column(db.String(500), nullable=False, default="")
     donation_qr_media_id = db.Column(db.Integer, db.ForeignKey("media.id", ondelete="SET NULL"))
     donation_qr_alt = db.Column(db.String(300), nullable=False, default="")
+    bank_holder_name = db.Column(db.String(120), nullable=False, default="", server_default="")
+    bank_account_number = db.Column(db.String(40), nullable=False, default="", server_default="")
+    bank_ifsc = db.Column(db.String(20), nullable=False, default="", server_default="")
+    bank_name = db.Column(db.String(120), nullable=False, default="", server_default="")
+    bank_branch = db.Column(db.String(120), nullable=False, default="", server_default="")
+    upi_id = db.Column(db.String(120), nullable=False, default="", server_default="")
     copyright_text = db.Column(db.String(300), nullable=False, default="")
     updated_at = db.Column(db.DateTime(timezone=True), nullable=False, server_default=func.now(), default=utcnow, onupdate=utcnow)
 

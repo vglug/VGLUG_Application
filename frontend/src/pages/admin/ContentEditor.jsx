@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api } from '../../api/client'
 import Html from '../../components/Html'
 import Icon from '../../components/Icon'
 import { showToast } from '../../components/Interactions'
 import { ErrorState, Loading } from '../../components/States'
+import DropZone from '../../components/admin/DropZone'
 import MarkdownEditor from '../../components/admin/MarkdownEditor'
 import MediaPicker, { MediaField, MediaThumb } from '../../components/admin/MediaPicker'
 import {
@@ -35,17 +36,33 @@ const EMPTY_EVENT = {
   online_url: '', registration_url: '', registration_info: '', event_status: 'scheduled',
 }
 
+// ISO timestamp -> value for <input type="datetime-local"> in the browser's time zone.
+function toLocalInput(iso) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+const splitTerms = (text) => text.split(',').map((t) => t.trim()).filter(Boolean)
+
 function fromServer(item, type) {
   return {
+    type,
+    author_name: item?.author_name || '',
+    categories: (item?.categories || []).join(', '),
+    tags: (item?.tags || []).join(', '),
     title: item?.title || '',
     slug: item?.slug || '',
     slugTouched: Boolean(item),
     summary: item?.summary || '',
     body_md: item?.body_md || '',
     status: item?.status || 'draft',
+    published_local: toLocalInput(item?.published_at),
     cover: item?.cover || null,
     gallery: item?.gallery || [],
-    event: type === 'blog' ? null : { ...EMPTY_EVENT, ...(item?.event_form || {}), ends_local: item?.event_form?.ends_local || '' },
+    // Kept for blogs too, so switching the section to event/meetup shows an empty date form.
+    event: { ...EMPTY_EVENT, ...(item?.event_form || {}), ends_local: item?.event_form?.ends_local || '' },
   }
 }
 
@@ -53,6 +70,7 @@ function validate(form, type, nextStatus) {
   const e = {}
   if (!form.title.trim()) e.title = 'A title is required.'
   if (form.slug && !SLUG_RE.test(form.slug)) e.slug = 'Use lowercase letters, numbers and single hyphens.'
+  if (form.published_local && new Date(form.published_local) > new Date()) e.published_at = 'The published date cannot be in the future.'
   if (nextStatus === 'published' && form.body_md.trim().length < 20) e.body_md = 'Write at least a short body before publishing.'
   if (type !== 'blog') {
     const ev = form.event
@@ -104,6 +122,8 @@ export default function ContentEditor() {
   const isNew = id === 'new'
   const meta = TYPE_META[type]
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const moveTo = TYPE_META[searchParams.get('moveTo')] ? searchParams.get('moveTo') : null
   const confirm = useConfirm()
   const { handleAuthError } = useAuth()
   const [load, setLoad] = useState({ loading: !isNew, error: null })
@@ -114,6 +134,8 @@ export default function ContentEditor() {
   const [notice, setNotice] = useState({ error: null, success: null })
   const [busy, setBusy] = useState(false)
   const [galleryPicker, setGalleryPicker] = useState(false)
+  const [uploads, setUploads] = useState(0)
+  const [dragging, setDragging] = useState(null) // { from: 'cover' | 'gallery', media }
   const [preview, setPreview] = useState(false)
   const tzs = useMemo(timezones, [])
 
@@ -124,23 +146,38 @@ export default function ContentEditor() {
       .get(`/api/admin/content/${type}/${id}`)
       .then((res) => {
         const f = fromServer(res.data, type)
-        setForm(f)
         setSaved(JSON.stringify(f))
+        // Opened from "Move to…" in the list: preselect the new section so the date can be filled in.
+        setForm(moveTo && moveTo !== type ? { ...f, type: moveTo } : f)
         setServer(res.data)
         setLoad({ loading: false, error: null })
       })
       .catch((err) => setLoad({ loading: false, error: err }))
-  }, [type, id, isNew])
+  }, [type, id, isNew, moveTo])
 
   const dirty = JSON.stringify(form) !== saved
-  useUnsavedChanges(dirty && !busy)
+  const uploading = uploads > 0
+  useUnsavedChanges((dirty || uploading) && !busy)
 
   const set = (patch) => setForm((f) => ({ ...f, ...patch }))
   const setEvent = (patch) => setForm((f) => ({ ...f, event: { ...f.event, ...patch } }))
+  const onUploadBusy = (on) => setUploads((n) => n + (on ? 1 : -1))
   const onTitle = (title) => set({ title, ...(form.slugTouched ? {} : { slug: slugify(title) }) })
 
   const save = async (nextStatus = form.status) => {
-    const clientErrors = validate(form, type, nextStatus)
+    const target = form.type
+    const moving = !isNew && target !== type
+    if (moving) {
+      const ok = await confirm({
+        title: `Move to ${TYPE_META[target].plural}?`,
+        message: target === 'blog'
+          ? 'It will be listed under Blogs. Its date, venue and registration details are removed. Likes, comments and media are kept. The public link changes.'
+          : `It will be listed under ${TYPE_META[target].plural}. Likes, comments and media are kept. The public link changes.`,
+        confirmLabel: `Save and move`,
+      })
+      if (!ok) return
+    }
+    const clientErrors = validate(form, target, nextStatus)
     setErrors(clientErrors)
     if (Object.keys(clientErrors).length) {
       setNotice({ error: { message: 'Please correct the highlighted fields.' }, success: null })
@@ -156,18 +193,26 @@ export default function ContentEditor() {
       status: nextStatus,
       cover_media_id: form.cover?.id ?? null,
       gallery_ids: form.gallery.map((m) => m.id),
-      event: type === 'blog' ? null : { ...form.event, ends_local: form.event.ends_local || null },
+      author_name: form.author_name,
+      categories: splitTerms(form.categories),
+      tags: splitTerms(form.tags),
+      event: target === 'blog' ? null : { ...form.event, ends_local: form.event.ends_local || null },
+      ...(moving ? { type: target } : {}),
+      // Only send the date when it was changed, so saving never rewrites the stored time.
+      ...(form.published_local && form.published_local !== toLocalInput(server?.published_at)
+        ? { published_at: new Date(form.published_local).toISOString() } : {}),
     }
     try {
       const res = isNew ? await api.post(`/api/admin/content/${type}`, payload) : await api.put(`/api/admin/content/${type}/${id}`, payload)
-      const f = fromServer(res.data, type)
+      const f = fromServer(res.data, target)
       setForm(f)
       setSaved(JSON.stringify(f))
       setServer(res.data)
       const verb = nextStatus === 'published' ? (form.status === 'published' ? 'Saved and still published' : 'Published') : nextStatus === 'archived' ? 'Archived' : 'Saved as draft'
-      setNotice({ error: null, success: `${verb}.` })
-      showToast(`${verb}.`)
-      if (isNew) navigate(`/admin/content/${type}/${res.data.id}`, { replace: true })
+      const msg = moving ? `${verb} and moved to ${TYPE_META[target].plural}.` : `${verb}.`
+      setNotice({ error: null, success: msg })
+      showToast(msg)
+      if (isNew || moving) navigate(`/admin/content/${target}/${res.data.id}`, { replace: true })
     } catch (err) {
       handleAuthError(err)
       setErrors(err.fields || {})
@@ -203,11 +248,48 @@ export default function ContentEditor() {
     set({ gallery: g })
   }
 
+  // Dragging between cover and gallery copies: the source keeps its image, and both refer to the same stored file.
+  const locked = busy || uploading
+  const inGallery = (media) => form.gallery.some((m) => m.id === media?.id)
+  const copyToCover = (media) => {
+    setDragging(null)
+    if (locked) return
+    set({ cover: media })
+    showToast('Copied to the cover.')
+  }
+  const copyCoverToGallery = () => {
+    setDragging(null)
+    if (locked || !form.cover || inGallery(form.cover)) return
+    setForm((f) => ({ ...f, gallery: [...f.gallery, f.cover] }))
+    showToast('Cover copied to the gallery.')
+  }
+  const dragProps = (from, media) => ({
+    draggable: !locked,
+    onDragStart: (e) => {
+      e.dataTransfer.setData('application/x-vglug-media', String(media.id)) // Firefox needs data to start a drag.
+      e.dataTransfer.effectAllowed = 'copy'
+      setDragging({ from, media })
+    },
+    onDragEnd: () => setDragging(null),
+  })
+  let toCover = null
+  let toGallery = null
+  if (dragging?.from === 'gallery') {
+    if (dragging.media.kind !== 'image') toCover = { prompt: 'A video cannot be the cover' }
+    else if (dragging.media.id === form.cover?.id) toCover = { prompt: 'This image is already the cover' }
+    else toCover = { prompt: form.cover ? 'Drop here to replace the cover' : 'Drop here to copy to the cover', onDrop: () => copyToCover(dragging.media) }
+  } else if (dragging?.from === 'cover') {
+    toGallery = inGallery(dragging.media)
+      ? { prompt: 'This image is already in the gallery' }
+      : { prompt: 'Drop here to copy to the gallery', onDrop: copyCoverToGallery }
+  }
+
   if (!meta) return <div className="admin-body"><ErrorState error={{ message: 'Unknown content type.' }} /></div>
   if (load.loading) return <div className="admin-body"><Loading /></div>
   if (load.error) return <div className="admin-body"><ErrorState error={load.error} /></div>
 
-  const ev = form.event
+  const ev = form.type === 'blog' ? null : form.event
+  const formMeta = TYPE_META[form.type]
   return (
     <>
       <AdminHeader
@@ -243,7 +325,18 @@ export default function ContentEditor() {
             <div className="panel">
               <div className="panel-head"><h2>Publishing</h2><StatusBadge status={form.status} /></div>
               <div className="panel-body">
-                {server?.published_at && <p className="muted" style={{ fontSize: '0.88rem' }}>First published {new Date(server.published_at).toLocaleString()}</p>}
+                {!isNew && (
+                  <SelectField label="Section" value={form.type} onChange={(v) => set({ type: v })}
+                    options={Object.entries(TYPE_META).map(([k, m]) => ({ value: k, label: m.plural }))}
+                    hint={form.type !== type
+                      ? `Moves to ${formMeta.plural} when you save.${form.type === 'blog' ? ' Date and venue details are removed.' : ' Fill in the details below.'}`
+                      : 'Change to move this item to Blogs, Events or Meetups.'} />
+                )}
+                <TextField label="Published date" type="datetime-local" value={form.published_local}
+                  onChange={(v) => set({ published_local: v })} error={errors.published_at}
+                  hint={form.published_local
+                    ? 'Shown on the page and used to order listings (your local time).'
+                    : 'Set automatically when you publish. Pick a date to backdate the post.'} />
                 {server?.announced_at && <p className="muted" style={{ fontSize: '0.88rem' }}>Subscribers were notified.</p>}
                 {form.status !== 'published' && !server?.announced_at && (
                   <p className="muted" style={{ fontSize: '0.88rem' }}>Publishing notifies email subscribers once.</p>
@@ -251,9 +344,21 @@ export default function ContentEditor() {
               </div>
             </div>
             <div className="panel">
+              <div className="panel-head"><h2>Author and topics</h2></div>
+              <div className="panel-body">
+                <TextField label="Author" value={form.author_name} onChange={(v) => set({ author_name: v })} error={errors.author_name} maxLength={120}
+                  hint="Name shown on the page. Leave empty to show the name of the admin who created it." />
+                <TextField label="Categories" value={form.categories} onChange={(v) => set({ categories: v })} error={errors.categories}
+                  hint="Separate with commas." />
+                <TextField label="Tags" value={form.tags} onChange={(v) => set({ tags: v })} error={errors.tags} hint="Separate with commas." />
+              </div>
+            </div>
+            <div className="panel">
               <div className="panel-head"><h2>Cover image</h2></div>
               <div className="panel-body">
                 <MediaField label="Cover" media={form.cover} onChange={(m) => set({ cover: m })} category={CATEGORY[type]} error={errors.cover_media_id}
+                  droppable disabled={busy} onBusyChange={onUploadBusy} incoming={toCover} dragProps={form.cover && dragProps('cover', form.cover)}
+                  actions={<button type="button" className="btn btn-outline btn-sm" disabled={locked || inGallery(form.cover)} onClick={copyCoverToGallery}><Icon name="plus" /> Copy to gallery</button>}
                   hint={form.cover && !form.cover.alt_text ? 'This image has no alt text. Add it in the media library.' : undefined} />
               </div>
             </div>
@@ -263,20 +368,26 @@ export default function ContentEditor() {
                 <button type="button" className="btn btn-sm btn-outline" onClick={() => setGalleryPicker(true)}><Icon name="plus" /> Add</button>
               </div>
               <div className="panel-body">
-                {form.gallery.length === 0 ? <p className="muted" style={{ fontSize: '0.9rem' }}>Optional images and videos shown below the article.</p> : (
-                  <div className="gallery-list">
-                    {form.gallery.map((m, i) => (
-                      <div className="g" key={m.id}>
-                        <MediaThumb media={m} />
-                        <div className="ctrls">
-                          <button type="button" aria-label="Move earlier" onClick={() => moveGallery(i, -1)}><Icon name="arrowLeft" /></button>
-                          <button type="button" aria-label="Move later" onClick={() => moveGallery(i, 1)}><Icon name="arrow" /></button>
-                          <button type="button" aria-label="Remove from gallery" onClick={() => set({ gallery: form.gallery.filter((x) => x.id !== m.id) })}><Icon name="close" /></button>
+                <DropZone category={CATEGORY[type]} multiple disabled={busy} prompt="Drag and drop images or videos here" browseLabel="Upload gallery files from your computer"
+                  onBusyChange={onUploadBusy} incoming={toGallery} onUploaded={(m) => setForm((f) => ({ ...f, gallery: [...f.gallery, m] }))}>
+                  {form.gallery.length === 0 ? <p className="muted" style={{ fontSize: '0.9rem' }}>Optional images and videos shown below the article.</p> : (
+                    <div className="gallery-list">
+                      {form.gallery.map((m, i) => (
+                        <div className="g" key={m.id} {...dragProps('gallery', m)}>
+                          <MediaThumb media={m} />
+                          <div className="ctrls">
+                            {m.kind === 'image' && (
+                              <button type="button" aria-label="Use as cover" title="Use as cover" disabled={locked || m.id === form.cover?.id} onClick={() => copyToCover(m)}><Icon name="image" /></button>
+                            )}
+                            <button type="button" aria-label="Move earlier" onClick={() => moveGallery(i, -1)}><Icon name="arrowLeft" /></button>
+                            <button type="button" aria-label="Move later" onClick={() => moveGallery(i, 1)}><Icon name="arrow" /></button>
+                            <button type="button" aria-label="Remove from gallery" onClick={() => set({ gallery: form.gallery.filter((x) => x.id !== m.id) })}><Icon name="close" /></button>
+                          </div>
                         </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                      ))}
+                    </div>
+                  )}
+                </DropZone>
               </div>
             </div>
           </div>
@@ -284,7 +395,7 @@ export default function ContentEditor() {
 
         {ev && (
           <div className="panel">
-            <div className="panel-head"><h2>{meta.label} details</h2></div>
+            <div className="panel-head"><h2>{formMeta.label} details</h2></div>
             <div className="panel-body form-grid two">
               <TextField label="Starts" type="datetime-local" required value={ev.starts_local} onChange={(v) => setEvent({ starts_local: v })} error={errors['event.starts_local']} />
               <TextField label="Ends" type="datetime-local" value={ev.ends_local} onChange={(v) => setEvent({ ends_local: v })} error={errors['event.ends_local']} />
@@ -307,23 +418,23 @@ export default function ContentEditor() {
 
         <div className="save-bar">
           <span className={`status${dirty ? ' dirty' : ''}`}>
-            {busy ? <><span className="spinner" aria-hidden="true" /> Saving…</> : dirty ? '● Unsaved changes' : 'All changes saved'}
+            {busy ? <><span className="spinner" aria-hidden="true" /> Saving…</> : uploading ? <><span className="spinner" aria-hidden="true" /> Uploading…</> : dirty ? '● Unsaved changes' : 'All changes saved'}
           </span>
           <div className="buttons">
             {!isNew && <button type="button" className="btn btn-ghost" onClick={remove} disabled={busy}><Icon name="trash" /> Delete</button>}
             {form.status === 'published' ? (
               <>
-                <button type="button" className="btn btn-outline" disabled={busy} onClick={() => save('draft')}>Unpublish</button>
-                <button type="button" className="btn btn-outline" disabled={busy} onClick={() => save('archived')}>Archive</button>
-                <button type="submit" className="btn" disabled={busy || !dirty}>Save changes</button>
+                <button type="button" className="btn btn-outline" disabled={busy || uploading} onClick={() => save('draft')}>Unpublish</button>
+                <button type="button" className="btn btn-outline" disabled={busy || uploading} onClick={() => save('archived')}>Archive</button>
+                <button type="submit" className="btn" disabled={busy || uploading || !dirty}>Save changes</button>
               </>
             ) : (
               <>
-                {form.status === 'archived' && <button type="button" className="btn btn-outline" disabled={busy} onClick={() => save('draft')}>Move to drafts</button>}
-                <button type="button" className="btn btn-outline" disabled={busy} onClick={() => save(form.status === 'archived' ? 'archived' : 'draft')}>
+                {form.status === 'archived' && <button type="button" className="btn btn-outline" disabled={busy || uploading} onClick={() => save('draft')}>Move to drafts</button>}
+                <button type="button" className="btn btn-outline" disabled={busy || uploading} onClick={() => save(form.status === 'archived' ? 'archived' : 'draft')}>
                   Save {form.status === 'archived' ? '' : 'draft'}
                 </button>
-                <button type="button" className="btn" disabled={busy} onClick={() => save('published')}>Publish</button>
+                <button type="button" className="btn" disabled={busy || uploading} onClick={() => save('published')}>Publish</button>
               </>
             )}
           </div>
@@ -337,7 +448,7 @@ export default function ContentEditor() {
             setGalleryPicker(false)
           }} />
       )}
-      {preview && <PreviewModal form={form} type={type} onClose={() => setPreview(false)} />}
+      {preview && <PreviewModal form={{ ...form, event: ev }} type={form.type} onClose={() => setPreview(false)} />}
     </>
   )
 }

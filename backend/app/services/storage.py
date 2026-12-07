@@ -165,8 +165,8 @@ def delete_stored_files(media: Media):
                 _silent_unlink(path)
 
 
-def create_media_record(stored: StoredFile, *, category: str, original_filename: str, admin_id: int,
-                        alt_text: str = "", caption: str = "") -> Media:
+def create_media_record(stored: StoredFile, *, category: str, original_filename: str, admin_id: int | None,
+                        alt_text: str = "", caption: str = "", source_url: str | None = None) -> Media:
     """Persist metadata; if the database write fails the stored files are removed."""
     media = Media(
         storage_provider="local",
@@ -183,6 +183,7 @@ def create_media_record(stored: StoredFile, *, category: str, original_filename:
         alt_text=alt_text[:300],
         caption=caption[:500],
         uploaded_by_id=admin_id,
+        source_url=source_url,
         status="ready",
     )
     try:

@@ -28,15 +28,15 @@ docker compose up -d db          # creates databases vglug and vglug_test
 cd backend
 cp .env.example .env             # then edit: SECRET_KEY, DATABASE_URL, TEST_DATABASE_URL, ...
 uv sync                          # creates .venv from pyproject.toml / uv.lock
-uv run flask --app wsgi db upgrade   # apply migrations
-uv run flask --app wsgi seed         # initial admin + initial site content (safe to re-run)
-uv run flask --app wsgi run --debug  # API on http://127.0.0.1:5000
+uv run app.py                    # applies migrations, seeds missing content, API on http://127.0.0.1:5000
 
 # 3. Frontend (in another terminal)
 cd frontend
 npm install
 npm run dev                      # http://localhost:5173 (proxies /api and /media to Flask)
 ```
+
+`uv run app.py` runs the same steps as `flask db upgrade` and `flask seed` each time it starts. Seeding only adds what is missing, so admin edits are kept. Set `HOST` or `PORT` to change where it listens. It refuses to start when `APP_ENV=production`; use gunicorn there (see Deployment).
 
 To add clearly labelled **sample** content for development or demos, run `uv run flask --app wsgi seed-demo`. This command refuses to run when `APP_ENV=production`.
 
@@ -65,6 +65,27 @@ The pages are created as **drafts**. An administrator reviews and publishes them
 Seeding never overwrites rows that already exist, so administrator edits are preserved. To replace pages, navigation, footer and social links with the latest built-in content (for example after upgrading), run `flask --app wsgi seed --overwrite-site-content`. It asks for confirmation and does not touch blogs, events, meetups, comments, subscribers, media or admins.
 
 The seed content also uses facts published on [vglug.org](https://vglug.org/): VGLUG's FOSS contributions, the campus GLUGs, the Telegram group and mailing list (the Join Us button), the coordinator phone number and the official social media links. The email address, postal address, registration ID and donation QR code are not published there and are intentionally left empty. Fill them in with the organisation's real values under **Admin → Footer**.
+
+## Importing the old WordPress site
+
+`flask import-wordpress` copies every post from the old WordPress.com site (vglug.org) into this site: posts in the **Event** category become Events, posts in the **Meetup** category (and its sub-categories) become Meetups, and everything else becomes a Blog. A post in both Event and Meetup is imported once, as an Event.
+
+```bash
+cd backend
+uv run flask --app wsgi db upgrade
+uv run flask --app wsgi import-wordpress --dry-run      # read and convert everything, store nothing
+uv run flask --app wsgi import-wordpress                # import; writes a report to import_reports/
+```
+
+- **Repeatable.** Each item remembers the address of the post it came from, so a second run skips what is already imported. Nothing existing is deleted or overwritten, and a post that was already re-created by hand (same title) is skipped. `--update-existing` re-converts imported posts that no admin has edited since.
+- **Content.** The post HTML is converted to Markdown as written (Tamil and English), with headings, lists, tables, quotes, code and links kept. The original author name, publication date, last-modified date, categories, tags and old URL are stored. Links between old posts are re-pointed to the new pages.
+- **Images** are downloaded at full size into local media storage (`/media/blogs|events|meetups/…`) and each file is downloaded once even when several posts use it. An image that opens a post becomes its cover.
+- **Videos.** Embedded players (YouTube and others) become a link to the video, because the Markdown renderer does not allow embedded frames.
+- **Events and meetups** need a date; the old posts have none, so the publication date is used and the status is set to *Completed*. Correct it in the editor where it matters.
+- **Emails.** Imported posts are never announced to subscribers.
+- **Review.** Posts with something an editor should check (an image that could not be copied, a file still hosted on the old site, …) are flagged; find them under the **Needs review** tab of each content list. The report lists them with the reason.
+
+The same command must be run once on every environment that has its own database and uploads folder (for example production); it does not transfer anything between environments.
 
 ## Migrations
 
@@ -160,6 +181,20 @@ cd frontend && npm test               # vitest + Testing Library
 - migration downgrade and upgrade
 
 **Frontend tests** cover theme persistence, the order of the navigation items, the Explore dropdown (keyboard and click), the mobile menu, and safe rendering of comments.
+
+## Continuous integration
+
+[.github/workflows/ci.yml](.github/workflows/ci.yml) runs on every push to `main` and on every pull request (and manually from the Actions tab). It has three parallel jobs, and all three must pass:
+
+| Job | Checks |
+|-----|--------|
+| **Backend** | `uv sync --frozen`, ruff (syntax errors, undefined names, unused imports), migrations applied to an empty PostgreSQL 16, `flask db check` (models match migrations), `pytest` |
+| **Frontend** | `npm ci`, oxlint, vitest, `npm run build` |
+| **Docker** | shellcheck on all scripts, `docker compose config`, image build, full stack start, then [.github/scripts/docker-smoke-test.sh](.github/scripts/docker-smoke-test.sh): pages, API, admin sign-in, media upload, persistence across `down`/`up`, and a backup/restore drill |
+
+No repository secrets are needed: every password and key used in CI is generated randomly per run and masked in the logs. To make the checks mandatory, enable branch protection on `main` (**Settings → Branches → Add rule → Require status checks**) and select the three jobs.
+
+The smoke test is destructive, so it only runs against a fresh, empty test stack and refuses to run when the database already holds media.
 
 ## Deployment notes
 

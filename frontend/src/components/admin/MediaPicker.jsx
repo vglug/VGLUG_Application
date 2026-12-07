@@ -1,9 +1,11 @@
 import { useRef, useState } from 'react'
-import { api, qs } from '../../api/client'
+import { qs } from '../../api/client'
 import { useApi } from '../../hooks/useApi'
 import { formatBytes } from '../../lib/format'
+import { acceptAttr, sortFiles, uploadMedia } from '../../lib/upload'
 import Icon from '../Icon'
 import { ErrorState, Loading } from '../States'
+import DropZone from './DropZone'
 import { Modal } from './ui'
 
 export const CATEGORY_OPTIONS = [
@@ -15,8 +17,6 @@ export const CATEGORY_OPTIONS = [
   { value: 'footer', label: 'Footer' },
 ]
 
-export const ACCEPT = 'image/jpeg,image/png,image/gif,image/webp,video/mp4,video/webm'
-
 export function Uploader({ category, onUploaded, kind }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
@@ -27,16 +27,12 @@ export function Uploader({ category, onUploaded, kind }) {
   const upload = async (files) => {
     if (!files?.length) return
     setBusy(true)
-    setError(null)
+    const { accepted, errors } = sortFiles(files, kind)
+    setError(errors.join(' ') || null)
     const uploaded = []
-    for (const file of files) {
-      const form = new FormData()
-      form.append('file', file)
-      form.append('category', category)
-      form.append('alt_text', alt)
+    for (const file of accepted) {
       try {
-        const res = await api.upload('/api/admin/media', form)
-        uploaded.push(res.data)
+        uploaded.push(await uploadMedia(file, { category, alt }))
       } catch (err) {
         setError(`${file.name}: ${err.message}`)
       }
@@ -63,7 +59,7 @@ export function Uploader({ category, onUploaded, kind }) {
         <label className="btn" style={{ cursor: busy ? 'progress' : 'pointer' }}>
           {busy ? <span className="spinner" aria-hidden="true" /> : <Icon name="upload" />}
           {busy ? 'Uploading…' : 'Choose files'}
-          <input ref={input} type="file" multiple accept={kind === 'image' ? 'image/jpeg,image/png,image/gif,image/webp' : ACCEPT}
+          <input ref={input} type="file" multiple accept={acceptAttr(kind)}
             className="visually-hidden" disabled={busy} onChange={(e) => upload(Array.from(e.target.files))} />
         </label>
       </div>
@@ -75,7 +71,8 @@ export function Uploader({ category, onUploaded, kind }) {
 export function MediaThumb({ media }) {
   if (!media) return <Icon name="image" />
   if (media.kind === 'video') return <Icon name="video" />
-  return <img src={media.thumb_url} alt={media.alt_text || ''} loading="lazy" />
+  // Not natively draggable: browsers would offer the thumbnail to drop zones as a new file.
+  return <img src={media.thumb_url} alt={media.alt_text || ''} loading="lazy" draggable={false} />
 }
 
 /** Modal library browser: pick one (or several) existing files or upload new ones. */
@@ -156,18 +153,27 @@ export default function MediaPicker({ title = 'Choose media', category = 'blogs'
   )
 }
 
-/** Single-image field with preview, used for covers and the donation QR code. */
-export function MediaField({ label, media, onChange, category, hint, error, variant }) {
+/** Single-image field with preview, used for covers and the donation QR code. `droppable` adds drag-and-drop upload. */
+export function MediaField({ label, media, onChange, category, hint, error, variant, droppable = false, disabled = false, onBusyChange, incoming, dragProps, actions }) {
   const [open, setOpen] = useState(false)
   return (
     <div className="field">
       <span className="label">{label}</span>
-      <div className="media-chooser">
-        <div className={`preview${variant === 'qr' ? ' qr' : ''}`}>{media ? <MediaThumb media={media} /> : <Icon name={variant === 'qr' ? 'qr' : 'image'} />}</div>
+      <div className={`media-chooser${droppable ? ' droppable' : ''}`}>
+        {droppable ? (
+          <DropZone category={category} kind="image" disabled={disabled} onUploaded={onChange} onBusyChange={onBusyChange} incoming={incoming}
+            prompt={media ? 'Drag and drop an image to replace it' : 'Drag and drop an image here'}
+            browseLabel={`Upload ${label.toLowerCase()} from your computer`}>
+            {media && <div className="preview" {...dragProps}><MediaThumb media={media} /></div>}
+          </DropZone>
+        ) : (
+          <div className={`preview${variant === 'qr' ? ' qr' : ''}`}>{media ? <MediaThumb media={media} /> : <Icon name={variant === 'qr' ? 'qr' : 'image'} />}</div>
+        )}
         <div className="buttons">
           <button type="button" className="btn btn-outline btn-sm" onClick={() => setOpen(true)}>
-            <Icon name="image" /> {media ? 'Replace' : 'Choose image'}
+            <Icon name="image" /> {droppable ? 'Media library' : media ? 'Replace' : 'Choose image'}
           </button>
+          {media && actions}
           {media && (
             <button type="button" className="btn btn-ghost btn-sm" onClick={() => onChange(null)}>
               <Icon name="close" /> Remove

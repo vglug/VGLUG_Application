@@ -181,6 +181,39 @@ def register_cli(app):
         db.session.commit()
         click.echo(f"Created {created} sample item(s), each clearly labelled as sample content.")
 
+    @app.cli.command("import-wordpress")
+    @click.option("--site", default="vglug.org", show_default=True, help="WordPress.com site to import from.")
+    @click.option("--type", "only_type", type=click.Choice(["blog", "event", "meetup"]), help="Import one content type only.")
+    @click.option("--limit", type=int, help="Stop after this many posts (oldest first).")
+    @click.option("--dry-run", is_flag=True, help="Read and convert everything but store nothing.")
+    @click.option("--update-existing", is_flag=True,
+                  help="Re-convert posts imported earlier, unless an admin has edited them since.")
+    @click.option("--cache-dir", type=click.Path(file_okay=False), help="Keep the downloaded post data here for re-runs.")
+    @click.option("--refresh", is_flag=True, help="Ignore cached post data and read the old site again.")
+    @click.option("--report-dir", default="import_reports", show_default=True, type=click.Path(file_okay=False))
+    def import_wordpress(site, only_type, limit, dry_run, update_existing, cache_dir, refresh, report_dir):
+        """Import blogs, events and meetups from the old WordPress site. Safe to run repeatedly.
+
+        Posts already imported are skipped (matched by their original address), nothing existing
+        is deleted or overwritten, and no announcement emails are sent for imported posts.
+        """
+        from .services.wp_import import WordPressImporter, write_report
+
+        importer = WordPressImporter(
+            site, cache_dir=cache_dir, refresh=refresh, dry_run=dry_run, update_existing=update_existing,
+            only_type=only_type, limit=limit, echo=click.echo,
+        )
+        report = importer.run()
+        summary, detail = write_report(report, report_dir)
+        click.echo("")
+        click.echo(f"Found: {report.found['blog']} blogs, {report.found['event']} events, {report.found['meetup']} meetups")
+        click.echo(f"Imported {report.count('imported')}, updated {report.count('updated')}, "
+                   f"already imported {report.count('skipped_imported')}, already on site {report.count('skipped_existing')}, "
+                   f"failed {report.count('failed')}")
+        click.echo(f"Images stored {report.images_downloaded}, reused {report.images_reused}, failed {len(report.failed_images)}")
+        click.echo(f"Report: {summary}")
+        click.echo(f"Per-post log: {detail}")
+
     @app.cli.command("email-worker")
     @click.option("--once", is_flag=True, help="Process due emails once and exit.")
     @click.option("--interval", default=30, show_default=True, help="Seconds between queue checks.")

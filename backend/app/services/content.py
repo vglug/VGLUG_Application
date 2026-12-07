@@ -4,7 +4,7 @@ from sqlalchemy import func, select
 
 from ..extensions import db
 from ..models import Comment, ContentItem, Like
-from .markdown import plain_excerpt, render_markdown
+from .markdown import MEDIA_REF_RE, plain_excerpt, render_markdown
 from .media_refs import serialize_media
 
 TYPE_PATHS = {"blog": "blogs", "event": "events", "meetup": "meetups"}
@@ -62,6 +62,21 @@ def serialize_event(item: ContentItem) -> dict | None:
     }
 
 
+def card_image(item: ContentItem):
+    """Image for listing cards: the cover, else the first image used in the body, else the first gallery image."""
+    if item.cover is not None:
+        return item.cover
+    if match := MEDIA_REF_RE.search(item.body_md or ""):
+        for link in item.media_links:
+            if link.media.relative_path == match.group(1) and link.media.kind == "image":
+                return link.media
+    # media_links is ordered by position, so this is the first image as arranged in the gallery.
+    for link in item.media_links:
+        if link.in_gallery and link.media.kind == "image":
+            return link.media
+    return None
+
+
 def serialize_summary(item: ContentItem, likes: dict, comments: dict, liked: set) -> dict:
     return {
         "id": item.id,
@@ -70,10 +85,13 @@ def serialize_summary(item: ContentItem, likes: dict, comments: dict, liked: set
         "slug": item.slug,
         "path": public_path(item),
         "summary": item.summary or plain_excerpt(item.body_md),
-        "author": item.author.public_name if item.author else "VGLUG",
+        "author": item.byline,
+        "categories": list(item.categories or []),
+        "tags": list(item.tags or []),
         "published_at": iso(item.published_at),
         "updated_at": iso(item.updated_at),
         "cover": serialize_media(item.cover),
+        "card_image": serialize_media(card_image(item)),
         "event": serialize_event(item),
         "like_count": likes.get(item.id, 0),
         "comment_count": comments.get(item.id, 0),
@@ -98,6 +116,11 @@ def serialize_admin(item: ContentItem) -> dict:
         summary=item.summary,
         created_at=iso(item.created_at),
         announced_at=iso(item.announced_at),
+        author_name=item.author_name,
+        source_url=item.source_url,
+        source_modified_at=iso(item.source_modified_at),
+        import_status=item.import_status,
+        import_notes=item.import_notes,
         gallery=[serialize_media(link.media) for link in item.media_links if link.in_gallery],
         pending_comments=db.session.scalar(
             select(func.count()).select_from(Comment).where(Comment.content_id == item.id, Comment.status == "pending")

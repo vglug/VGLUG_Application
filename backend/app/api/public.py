@@ -11,7 +11,7 @@ from sqlalchemy.orm import selectinload
 
 from ..errors import ApiError, not_found, ok
 from ..extensions import db, limiter
-from ..models import CONTENT_TYPES, Comment, ContentItem, EventDetails, Like, SitePage, Subscriber, utcnow
+from ..models import CONTENT_TYPES, Comment, ContentItem, ContentMedia, EventDetails, Like, SitePage, Subscriber, utcnow
 from ..security import visitor_hash
 from ..services.content import interaction_counts, iso, liked_set, serialize_detail, serialize_summary
 from ..services.email import read_unsubscribe_token, read_verify_token, subscriptions_available
@@ -80,9 +80,12 @@ def list_content():
         stmt = stmt.where(or_(ContentItem.title.ilike(like), ContentItem.summary.ilike(like)))
 
     order = [ContentItem.published_at.desc(), ContentItem.id.desc()]
+    if ctype in ("event", "meetup"):
+        # Events and meetups are listed by their start date, newest first.
+        stmt = stmt.join(EventDetails, EventDetails.content_id == ContentItem.id)
+        order = [EventDetails.starts_at.desc(), ContentItem.id.desc()]
     if ctype in ("event", "meetup") and when in ("upcoming", "past"):
         now = utcnow()
-        stmt = stmt.join(EventDetails, EventDetails.content_id == ContentItem.id)
         ongoing = or_(
             EventDetails.starts_at >= now,
             and_(EventDetails.ends_at.is_not(None), EventDetails.ends_at >= now),
@@ -97,7 +100,8 @@ def list_content():
     total = db.session.scalar(select(func.count()).select_from(stmt.subquery()))
     items = db.session.scalars(
         stmt.options(
-            selectinload(ContentItem.cover), selectinload(ContentItem.author), selectinload(ContentItem.event)
+            selectinload(ContentItem.cover), selectinload(ContentItem.author), selectinload(ContentItem.event),
+            selectinload(ContentItem.media_links).selectinload(ContentMedia.media),
         )
         .order_by(*order)
         .offset((page - 1) * per_page)
@@ -115,12 +119,16 @@ def content_detail(ctype: str, content_id: int):
     if item.type != ctype:
         raise not_found("This content is not available.")
     data = serialize_detail(item, visitor_hash())
-    related = db.session.scalars(
-        select(ContentItem)
-        .where(ContentItem.type == item.type, ContentItem.status == "published", ContentItem.id != item.id)
-        .order_by(ContentItem.published_at.desc())
-        .limit(3)
-    ).all()
+    related_stmt = select(ContentItem).where(
+        ContentItem.type == item.type, ContentItem.status == "published", ContentItem.id != item.id
+    )
+    if item.type in ("event", "meetup"):
+        related_stmt = related_stmt.join(EventDetails, EventDetails.content_id == ContentItem.id).order_by(
+            EventDetails.starts_at.desc(), ContentItem.id.desc()
+        )
+    else:
+        related_stmt = related_stmt.order_by(ContentItem.published_at.desc(), ContentItem.id.desc())
+    related = db.session.scalars(related_stmt.limit(3)).all()
     rids = [r.id for r in related]
     likes, comments = interaction_counts(rids)
     data["related"] = [serialize_summary(r, likes, comments, set()) for r in related]

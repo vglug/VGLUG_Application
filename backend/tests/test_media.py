@@ -105,3 +105,19 @@ def test_storage_status(admin):
     upload(admin, png_bytes())
     status = admin.get("/api/admin/media/status").get_json()["data"]
     assert status["provider"] == "local" and status["writable"] and status["total_files"] == 1
+
+
+def test_card_image_falls_back_to_gallery(client, admin):
+    first = upload(admin, png_bytes(color=(4, 5, 6))).get_json()["data"]
+    second = upload(admin, png_bytes(color=(7, 8, 9))).get_json()["data"]
+    inline = upload(admin, png_bytes(color=(9, 9, 9))).get_json()["data"]
+    # No cover and no image in the body: the first gallery image is used on the card.
+    item = make_content(admin, gallery_ids=[first["id"], second["id"]])
+    card = client.get("/api/content?type=blog").get_json()["data"][0]
+    assert card["cover"] is None and card["card_image"]["id"] == first["id"]
+    # An image in the body still wins over the gallery.
+    payload = {"title": item["title"], "status": "published", "gallery_ids": [first["id"], second["id"]],
+               "body_md": f"Text ![inline]({inline['url']}) more words here."}
+    assert admin.put(f"/api/admin/content/blog/{item['id']}", json=payload).status_code == 200
+    card = client.get("/api/content?type=blog").get_json()["data"][0]
+    assert card["card_image"]["id"] == inline["id"]

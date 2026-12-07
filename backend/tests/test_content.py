@@ -82,3 +82,78 @@ def test_delete_content(client, admin):
     item = make_content(admin)
     assert admin.delete(f"/api/admin/content/blog/{item['id']}").status_code == 200
     assert client.get(f"/api/content/blog/{item['id']}").status_code == 404
+
+
+def test_move_between_sections(client, admin):
+    ev = make_content(admin, ctype="event", title="Install fest", event={"starts_local": "2030-05-01T18:00"})
+    # event -> meetup keeps the date
+    r = admin.post(f"/api/admin/content/event/{ev['id']}/move", json={"type": "meetup"})
+    assert r.status_code == 200
+    data = r.get_json()["data"]
+    assert data["type"] == "meetup" and data["event_form"]["starts_local"] == "2030-05-01T18:00"
+    assert client.get(f"/api/content/meetup/{ev['id']}").status_code == 200
+    assert client.get(f"/api/content/event/{ev['id']}").status_code == 404
+
+    # meetup -> blog drops the date; slug clashes get a suffix
+    make_content(admin, title="Install fest")
+    data = admin.post(f"/api/admin/content/meetup/{ev['id']}/move", json={"type": "blog"}).get_json()["data"]
+    assert data["type"] == "blog" and data["event_form"] is None and data["slug"] == "install-fest-2"
+
+    # blog -> event needs a date, so the quick move refuses…
+    r = admin.post(f"/api/admin/content/blog/{ev['id']}/move", json={"type": "event"})
+    assert r.status_code == 422
+    # …but saving from the editor with a new type and a date moves it.
+    payload = {"title": "Install fest", "slug": "install-fest", "body_md": "Body text long enough to publish.",
+               "status": "published", "type": "event", "event": {"starts_local": "2030-06-01T10:00"}}
+    r = admin.put(f"/api/admin/content/blog/{ev['id']}", json=payload)
+    assert r.status_code == 200 and r.get_json()["data"]["type"] == "event"
+    assert client.get(f"/api/content/event/{ev['id']}").status_code == 200
+    # Without a date the editor save is rejected, and nothing moves.
+    payload["type"] = "meetup"
+    payload.pop("event")
+    r = admin.put(f"/api/admin/content/event/{ev['id']}", json=payload)
+    assert r.status_code == 422 and "event.starts_local" in r.get_json()["error"]["fields"]
+    assert client.get(f"/api/content/event/{ev['id']}").status_code == 200
+
+
+def test_edit_published_date(client, admin):
+    item = make_content(admin, title="Old news")
+    base = {"title": "Old news", "body_md": "Body text long enough to publish.", "status": "published"}
+    r = admin.put(f"/api/admin/content/blog/{item['id']}", json={**base, "published_at": "2020-03-15T10:30:00Z"})
+    assert r.status_code == 200 and r.get_json()["data"]["published_at"].startswith("2020-03-15T10:30")
+    # Saving without the field keeps the edited date.
+    r = admin.put(f"/api/admin/content/blog/{item['id']}", json=base)
+    assert r.get_json()["data"]["published_at"].startswith("2020-03-15T10:30")
+    assert client.get(f"/api/content/blog/{item['id']}").get_json()["data"]["published_at"].startswith("2020-03-15")
+    # Future dates are rejected.
+    r = admin.put(f"/api/admin/content/blog/{item['id']}", json={**base, "published_at": "2999-01-01T00:00:00Z"})
+    assert r.status_code == 422 and "published_at" in r.get_json()["error"]["fields"]
+    # A draft can be backdated before it is first published.
+    draft = make_content(admin, title="Backdated", status="draft")
+    r = admin.put(f"/api/admin/content/blog/{draft['id']}", json={**base, "title": "Backdated", "published_at": "2021-01-01T00:00:00Z"})
+    assert r.get_json()["data"]["published_at"].startswith("2021-01-01")
+
+
+def test_listings_sorted_by_start_or_published_date(client, admin):
+    def ev(title, when):
+        return make_content(admin, ctype="event", title=title, event={"starts_local": when, "timezone": "UTC"})
+    mid = ev("Mid", "2025-06-01T10:00")
+    ev("Newest", "2027-01-01T10:00")
+    ev("Oldest", "2020-01-01T10:00")
+    titles = lambda url: [i["title"] for i in client.get(url).get_json()["data"]]  # noqa: E731
+    assert titles("/api/content?type=event") == ["Newest", "Mid", "Oldest"]
+
+    # Editing an item keeps its place in the admin list (no jump to the top).
+    payload = {"title": "Mid", "body_md": "Body text long enough to publish.", "status": "published",
+               "event": {"starts_local": "2025-06-01T10:00", "timezone": "UTC"}}
+    assert admin.put(f"/api/admin/content/event/{mid['id']}", json=payload).status_code == 200
+    admin_titles = [i["title"] for i in admin.get("/api/admin/content/event").get_json()["data"]]
+    assert admin_titles == ["Newest", "Mid", "Oldest"]
+
+    # Blogs follow the published date, newest first.
+    old = make_content(admin, title="Old blog")
+    make_content(admin, title="New blog")
+    base = {"title": "Old blog", "body_md": "Body text long enough to publish.", "status": "published"}
+    admin.put(f"/api/admin/content/blog/{old['id']}", json={**base, "published_at": "2020-01-01T00:00:00Z"})
+    assert titles("/api/content?type=blog") == ["New blog", "Old blog"]
+    assert [i["title"] for i in admin.get("/api/admin/content/blog").get_json()["data"]] == ["New blog", "Old blog"]

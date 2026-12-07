@@ -38,7 +38,7 @@ export function PagesList() {
         {res.loading ? <Loading /> : res.error ? <ErrorState error={res.error} onRetry={res.reload} /> : (
           <div className="table-wrap">
             <table className="table">
-              <thead><tr><th scope="col">Page</th><th scope="col">Status</th><th scope="col">Updated</th><th scope="col"><span className="visually-hidden">Actions</span></th></tr></thead>
+              <thead><tr><th scope="col">Page</th><th scope="col">Status</th><th scope="col">Updated</th><th scope="col" className="actions-col">Actions</th></tr></thead>
               <tbody>
                 {res.data.map((p) => (
                   <tr key={p.key}>
